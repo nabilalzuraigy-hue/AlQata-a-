@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Download,
@@ -95,6 +95,14 @@ export function LedgerScreen({
   const [sharePhone, setSharePhone] = useState('');
   const [shareMessage, setShareMessage] = useState('');
   const [busyPdf, setBusyPdf] = useState(false);
+  const [preparingPdf, setPreparingPdf] = useState(false);
+  const [preparedPdf, setPreparedPdf] = useState<{
+    blob: Blob;
+    file: File;
+    normalizedName: string;
+    key: string;
+  } | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [stmtFromDate, setStmtFromDate] = useState('');
   const [stmtToDate, setStmtToDate] = useState('');
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(
@@ -246,6 +254,85 @@ export function LedgerScreen({
     document.body.removeChild(link);
   };
 
+  const currentPdfKey = activeCustomer
+    ? `${activeCustomer.id}|${stmtFromDate}|${stmtToDate}|${statementEntries.length}`
+    : '';
+
+  // Pre-generate the real A4 PDF as soon as the preview opens (or date filter changes)
+  // so tapping "إرسال PDF بالواتساب" can invoke navigator.share({ files }) synchronously
+  // inside the fresh user gesture (critical for Android/iOS WhatsApp attachment!).
+  useEffect(() => {
+    if (!previewOpen || !activeCustomer) {
+      return;
+    }
+    let cancelled = false;
+    setPdfError(null);
+    setPreparingPdf(true);
+
+    const timer = setTimeout(async () => {
+      try {
+        const targetNode = pdfExportRef.current ?? printRef.current;
+        if (!targetNode) {
+          throw new Error('لم يتم العثور على عنصر الكشف لتجهيز PDF.');
+        }
+        const fileName = `statement_${activeCustomer.code}_${todayIsoDate()}.pdf`;
+        const result = await generateA4PdfFile(targetNode, fileName);
+        if (!cancelled) {
+          setPreparedPdf({ ...result, key: currentPdfKey });
+          setPreparingPdf(false);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setPreparedPdf(null);
+          setPdfError(
+            err instanceof Error
+              ? err.message
+              : 'تعذر تجهيز ملف PDF حالياً.',
+          );
+          setPreparingPdf(false);
+        }
+      }
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewOpen, currentPdfKey]);
+
+  const handleDownloadPdfOnly = async () => {
+    if (!activeCustomer) return;
+    setBusyPdf(true);
+    setNotice(null);
+    try {
+      let pdfData =
+        preparedPdf && preparedPdf.key === currentPdfKey ? preparedPdf : null;
+      if (!pdfData) {
+        const targetNode = pdfExportRef.current ?? printRef.current;
+        if (!targetNode) {
+          throw new Error('لم يتم العثور على عنصر الكشف.');
+        }
+        const fileName = `statement_${activeCustomer.code}_${todayIsoDate()}.pdf`;
+        const generated = await generateA4PdfFile(targetNode, fileName);
+        pdfData = { ...generated, key: currentPdfKey };
+        setPreparedPdf(pdfData);
+      }
+      triggerBlobDownload(pdfData.blob, pdfData.normalizedName);
+      setNotice({
+        kind: 'success',
+        text: `تم تحميل ملف PDF بنجاح (${Math.max(1, Math.round(pdfData.blob.size / 1024))} KB): ${pdfData.normalizedName}`,
+      });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        text: `تعذر إنشاء ملف PDF: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`,
+      });
+    } finally {
+      setBusyPdf(false);
+    }
+  };
+
   const handleConfirmSendWhatsApp = async () => {
     if (!activeCustomer) return;
     if (!normalizedSharePhone) {
@@ -258,29 +345,59 @@ export function LedgerScreen({
 
     setBusyPdf(true);
     setNotice(null);
-    let pdfCreated = false;
-    let sharedViaSystem = false;
 
-    try {
-      const targetNode = pdfExportRef.current ?? printRef.current;
-      if (targetNode) {
+    const nav = navigator as Navigator & {
+      canShare?: (data?: ShareData) => boolean;
+    };
+
+    // Fast path: if PDF is ALREADY prepared, call navigator.share synchronously inside user gesture!
+    let pdfData =
+      preparedPdf && preparedPdf.key === currentPdfKey ? preparedPdf : null;
+    let sharedViaSystem = false;
+    let pdfCreated = Boolean(pdfData);
+
+    if (
+      pdfData &&
+      typeof nav.share === 'function' &&
+      (typeof nav.canShare !== 'function' || nav.canShare({ files: [pdfData.file] }))
+    ) {
+      try {
+        await nav.share({
+          files: [pdfData.file],
+          title: `كشف حساب - ${activeCustomer.name}`,
+          text: shareMessage,
+        });
+        sharedViaSystem = true;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          setBusyPdf(false);
+          return;
+        }
+        sharedViaSystem = false;
+      }
+    }
+
+    // Generate on-demand if not yet ready (e.g., user tapped immediately after opening modal)
+    if (!sharedViaSystem && !pdfData) {
+      try {
+        const targetNode = pdfExportRef.current ?? printRef.current;
+        if (!targetNode) {
+          throw new Error('لم يتم العثور على عنصر الكشف.');
+        }
         const fileName = `statement_${activeCustomer.code}_${todayIsoDate()}.pdf`;
-        const { blob, file, normalizedName } = await generateA4PdfFile(
-          targetNode,
-          fileName,
-        );
+        const generated = await generateA4PdfFile(targetNode, fileName);
+        pdfData = { ...generated, key: currentPdfKey };
+        setPreparedPdf(pdfData);
+        setPdfError(null);
         pdfCreated = true;
 
-        const nav = navigator as Navigator & {
-          canShare?: (data?: ShareData) => boolean;
-        };
         if (
           typeof nav.share === 'function' &&
-          (typeof nav.canShare !== 'function' || nav.canShare({ files: [file] }))
+          (typeof nav.canShare !== 'function' || nav.canShare({ files: [pdfData.file] }))
         ) {
           try {
             await nav.share({
-              files: [file],
+              files: [pdfData.file],
               title: `كشف حساب - ${activeCustomer.name}`,
               text: shareMessage,
             });
@@ -293,17 +410,24 @@ export function LedgerScreen({
             sharedViaSystem = false;
           }
         }
-
-        if (!sharedViaSystem) {
-          triggerBlobDownload(blob, normalizedName);
-        }
+      } catch (err) {
+        pdfCreated = false;
+        const msg =
+          err instanceof Error ? err.message : 'تعذر إنشاء ملف PDF.';
+        setPdfError(msg);
+        setNotice({
+          kind: 'error',
+          text: `تعذر تجهيز ملف PDF للإرفاق: ${msg}`,
+        });
+        setBusyPdf(false);
+        return;
       }
-    } catch {
-      pdfCreated = false;
-      sharedViaSystem = false;
     }
 
-    if (!sharedViaSystem) {
+    // Fallback when Web Share API with files is unsupported (e.g., Desktop or iframe):
+    // Always download the real PDF file first, then open WhatsApp clearly instructing to attach it.
+    if (!sharedViaSystem && pdfData) {
+      triggerBlobDownload(pdfData.blob, pdfData.normalizedName);
       openWhatsappExternally(directWhatsappUrl);
     }
 
@@ -323,10 +447,10 @@ export function LedgerScreen({
     setNotice({
       kind: 'success',
       text: sharedViaSystem
-        ? 'تم مشاركة ملف PDF عبر قائمة المشاركة بنجاح.'
-        : pdfCreated
-          ? 'تم تجهيز وتحميل ملف PDF وفتح واتساب. أرفق الملف داخل المحادثة.'
-          : 'تم فتح واتساب بنص ملخص الكشف مباشرة. يمكنك طباعة نسخة PDF بالزر الأزرق.',
+        ? 'تم فتح قائمة المشاركة مع إرفاق ملف PDF الحقيقي — اختر واتساب لإرساله.'
+        : pdfCreated && pdfData
+          ? `تم تحميل ملف PDF الحقيقي (${Math.max(1, Math.round(pdfData.blob.size / 1024))} KB) وفتح واتساب — أرفق الملف المحمّل داخل المحادثة (روابط wa.me لا تدعم الإرفاق التلقائي).`
+          : 'تعذر تجهيز ملف PDF.',
     });
     setBusyPdf(false);
   };
@@ -946,20 +1070,37 @@ export function LedgerScreen({
               />
             </div>
 
-            {/* Off-screen fixed A4 width node for crisp non-overlapping PDF generation */}
+            {/* Zero-leak exact A4-width render node (full 794px layout, opacity 1, never visible on screen) */}
             <div
               aria-hidden="true"
-              className="pointer-events-none fixed -left-[9999px] top-0 w-[794px] bg-white"
+              className="pointer-events-none fixed left-0 top-0 h-0 w-0 overflow-hidden"
             >
-              <div ref={pdfExportRef}>
-                <StatementA4View
-                  customer={activeCustomer}
-                  entries={statementEntries}
-                  forceTableLayout
-                  fromDate={stmtFromDate}
-                  toDate={stmtToDate}
-                />
+              <div className="w-[794px] bg-white">
+                <div ref={pdfExportRef}>
+                  <StatementA4View
+                    customer={activeCustomer}
+                    entries={statementEntries}
+                    forceTableLayout
+                    fromDate={stmtFromDate}
+                    toDate={stmtToDate}
+                  />
+                </div>
               </div>
+            </div>
+
+            {/* Live PDF Readiness Indicator */}
+            <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#DBEAFE] bg-[#F8FBFF] px-3 py-2 text-[11px] font-bold">
+              {preparingPdf ? (
+                <span className="text-[#0D47A1]">جارٍ تجهيز ملف PDF عالي الدقة للإرفاق...</span>
+              ) : preparedPdf && preparedPdf.key === currentPdfKey ? (
+                <span className="text-[#15803D]">
+                  ملف PDF جاهز للإرفاق ({Math.max(1, Math.round(preparedPdf.blob.size / 1024))} KB) — {preparedPdf.normalizedName}
+                </span>
+              ) : pdfError ? (
+                <span className="text-[#B91C1C]">تعذر تجهيز ملف PDF: {pdfError}</span>
+              ) : (
+                <span className="text-slate-500">سيُجهَّز ملف PDF تلقائياً للإرفاق</span>
+              )}
             </div>
 
             {/* Inline status / error notice visible INSIDE modal */}
@@ -987,6 +1128,15 @@ export function LedgerScreen({
               </button>
               <button
                 type="button"
+                disabled={busyPdf || preparingPdf}
+                onClick={handleDownloadPdfOnly}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-[#0D47A1] bg-[#EFF6FF] px-4 text-xs font-extrabold text-[#0D47A1] disabled:opacity-60"
+              >
+                <Download className="h-4 w-4" />
+                <span>تحميل PDF</span>
+              </button>
+              <button
+                type="button"
                 disabled={busyPdf}
                 onClick={handleConfirmPrint}
                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl bg-[#0D47A1] px-4 text-xs font-extrabold text-white shadow"
@@ -1001,7 +1151,13 @@ export function LedgerScreen({
                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl bg-[#16A34A] px-5 text-xs font-extrabold text-white shadow disabled:opacity-60"
               >
                 <MessageCircle className="h-4 w-4" />
-                <span>{busyPdf ? 'جارٍ التجهيز...' : 'إرسال PDF بالواتساب'}</span>
+                <span>
+                  {busyPdf
+                    ? 'جارٍ التجهيز...'
+                    : preparingPdf
+                      ? 'جارٍ تجهيز PDF...'
+                      : 'إرسال PDF بالواتساب'}
+                </span>
               </button>
               {directWhatsappUrl && (
                 <a
