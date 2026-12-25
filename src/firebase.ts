@@ -1,10 +1,18 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+
+const firebaseConfig = {
+  apiKey: 'AIzaSyB06_j_EJoBhA6nfWnQMbt28_IVE-Kj2zM',
+  authDomain: 'alqata-a.firebaseapp.com',
+  projectId: 'alqata-a',
+  storageBucket: 'alqata-a.firebasestorage.app',
+  messagingSenderId: '287439918922',
+  appId: '1:287439918922:web:ba4c5cce53e2bbc34a13b3',
+};
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 

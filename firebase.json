@@ -1,9 +1,10 @@
 {
   "firestore": {
-    "database": "ai-studio-a79e899a-c600-4749-a8a4-af0c1bb36d17",
+    "database": "(default)",
     "rules": "firestore.rules"
   },
   "hosting": {
+    "site": "alqata-a",
     "public": "dist",
     "ignore": [
       "firebase.json",
