@@ -9,6 +9,7 @@ async function buildA4Pdf(element: HTMLElement): Promise<jsPDF> {
     scale: 2,
     useCORS: true,
     backgroundColor: '#ffffff',
+    windowWidth: 900,
     logging: false,
   });
 

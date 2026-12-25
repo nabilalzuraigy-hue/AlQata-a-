@@ -117,6 +117,7 @@ export function LedgerScreen({
   const [vNotes, setVNotes] = useState('');
 
   const printRef = useRef<HTMLDivElement>(null);
+  const pdfExportRef = useRef<HTMLDivElement>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
   const visibleEntries = useMemo(() => {
@@ -215,87 +216,104 @@ export function LedgerScreen({
     });
   };
 
+  const normalizedSharePhone = normalizePhoneForWhatsapp(sharePhone.trim());
+  const directWhatsappUrl = normalizedSharePhone
+    ? `https://wa.me/${normalizedSharePhone}?text=${encodeURIComponent(shareMessage)}`
+    : '';
+
+  const openWhatsappExternally = (url: string) => {
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
   const handleConfirmSendWhatsApp = async () => {
-    if (!activeCustomer || !printRef.current) return;
-    const normalizedPhone = normalizePhoneForWhatsapp(sharePhone.trim());
-    if (!normalizedPhone) {
+    if (!activeCustomer) return;
+    if (!normalizedSharePhone) {
       setNotice({
         kind: 'error',
-        text: 'يرجى إدخال رقم جوال صحيح قبل الإرسال.',
+        text: 'يرجى إدخال رقم جوال صحيح قبل الإرسال بالواتساب.',
       });
       return;
     }
 
     setBusyPdf(true);
     setNotice(null);
-    try {
-      const fileName = `statement_${activeCustomer.code}_${todayIsoDate()}.pdf`;
-      const { blob, file, normalizedName } = await generateA4PdfFile(
-        printRef.current,
-        fileName,
-      );
+    let pdfCreated = false;
+    let sharedViaSystem = false;
 
-      let sharedViaSystem = false;
-      const nav = navigator as Navigator & {
-        canShare?: (data?: ShareData) => boolean;
-      };
-      if (
-        typeof nav.share === 'function' &&
-        (typeof nav.canShare !== 'function' || nav.canShare({ files: [file] }))
-      ) {
-        try {
-          await nav.share({
-            files: [file],
-            title: `كشف حساب - ${activeCustomer.name}`,
-            text: shareMessage,
-          });
-          sharedViaSystem = true;
-        } catch (err) {
-          // If user canceled native share sheet, do not force fallback redirect
-          if (err instanceof DOMException && err.name === 'AbortError') {
-            setBusyPdf(false);
-            return;
+    try {
+      const targetNode = pdfExportRef.current ?? printRef.current;
+      if (targetNode) {
+        const fileName = `statement_${activeCustomer.code}_${todayIsoDate()}.pdf`;
+        const { blob, file, normalizedName } = await generateA4PdfFile(
+          targetNode,
+          fileName,
+        );
+        pdfCreated = true;
+
+        const nav = navigator as Navigator & {
+          canShare?: (data?: ShareData) => boolean;
+        };
+        if (
+          typeof nav.share === 'function' &&
+          (typeof nav.canShare !== 'function' || nav.canShare({ files: [file] }))
+        ) {
+          try {
+            await nav.share({
+              files: [file],
+              title: `كشف حساب - ${activeCustomer.name}`,
+              text: shareMessage,
+            });
+            sharedViaSystem = true;
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              setBusyPdf(false);
+              return;
+            }
+            sharedViaSystem = false;
           }
-          sharedViaSystem = false;
+        }
+
+        if (!sharedViaSystem) {
+          triggerBlobDownload(blob, normalizedName);
         }
       }
-
-      if (!sharedViaSystem) {
-        triggerBlobDownload(blob, normalizedName);
-        const waUrl = `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(
-          shareMessage,
-        )}`;
-        window.location.href = waUrl;
-      }
-
-      onLogStatementSent({
-        id: uid('stmt'),
-        customerId: activeCustomer.id,
-        customerName: activeCustomer.name,
-        phone: sharePhone.trim(),
-        sentAt: new Date().toISOString(),
-        dateOnly: todayIsoDate(),
-        method: 'whatsapp_pdf',
-        currenciesIncluded: (['YER', 'SAR', 'USD'] as Currency[]).filter((c) =>
-          statementEntries.some((e) => e.currency === c),
-        ),
-      });
-
-      setNotice({
-        kind: 'success',
-        text: sharedViaSystem
-          ? 'تم تجهيز ومشاركة ملف PDF بنجاح.'
-          : 'تم تحميل ملف PDF وفتح واتساب لإرفاقه وإرساله للعميل.',
-      });
-      setPreviewOpen(false);
     } catch {
-      setNotice({
-        kind: 'error',
-        text: 'تعذر إنشاء ملف PDF الآن. يمكنك استخدام زر طباعة كشف A4.',
-      });
-    } finally {
-      setBusyPdf(false);
+      pdfCreated = false;
+      sharedViaSystem = false;
     }
+
+    if (!sharedViaSystem) {
+      openWhatsappExternally(directWhatsappUrl);
+    }
+
+    onLogStatementSent({
+      id: uid('stmt'),
+      customerId: activeCustomer.id,
+      customerName: activeCustomer.name,
+      phone: sharePhone.trim(),
+      sentAt: new Date().toISOString(),
+      dateOnly: todayIsoDate(),
+      method: 'whatsapp_pdf',
+      currenciesIncluded: (['YER', 'SAR', 'USD'] as Currency[]).filter((c) =>
+        statementEntries.some((e) => e.currency === c),
+      ),
+    });
+
+    setNotice({
+      kind: 'success',
+      text: sharedViaSystem
+        ? 'تم مشاركة ملف PDF عبر قائمة المشاركة بنجاح.'
+        : pdfCreated
+          ? 'تم تجهيز وتحميل ملف PDF وفتح واتساب. أرفق الملف داخل المحادثة.'
+          : 'تم فتح واتساب بنص ملخص الكشف مباشرة. يمكنك طباعة نسخة PDF بالزر الأزرق.',
+    });
+    setBusyPdf(false);
   };
 
   const handleAddManual = (e: React.FormEvent) => {
@@ -821,7 +839,7 @@ export function LedgerScreen({
               </div>
             </div>
 
-            {/* Exact A4 Preview (What gets printed & converted to PDF!) */}
+            {/* Exact A4 Preview (Responsive on phone, full table on desktop/print!) */}
             <div ref={printRef} className="overflow-hidden rounded-xl">
               <StatementA4View
                 customer={activeCustomer}
@@ -830,13 +848,40 @@ export function LedgerScreen({
               />
             </div>
 
+            {/* Off-screen fixed A4 width node for crisp non-overlapping PDF generation */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none fixed -left-[9999px] top-0 w-[794px] bg-white"
+            >
+              <div ref={pdfExportRef}>
+                <StatementA4View
+                  customer={activeCustomer}
+                  entries={statementEntries}
+                  forceTableLayout
+                />
+              </div>
+            </div>
+
+            {/* Inline status / error notice visible INSIDE modal */}
+            {notice && (
+              <div
+                className={`no-print break-words rounded-2xl border p-3 text-xs font-bold ${
+                  notice.kind === 'success'
+                    ? 'border-emerald-200 bg-[#ECFDF5] text-[#065F46]'
+                    : 'border-red-200 bg-[#FEF2F2] text-[#991B1B]'
+                }`}
+              >
+                {notice.text}
+              </div>
+            )}
+
             {/* Preview Action Buttons */}
             <div className="no-print flex flex-wrap items-center justify-end gap-2 border-t border-[#DBEAFE] pt-3">
               <button
                 type="button"
                 disabled={busyPdf}
                 onClick={() => setPreviewOpen(false)}
-                className="min-h-[44px] rounded-2xl border border-slate-300 bg-white px-5 text-xs font-extrabold text-slate-700"
+                className="min-h-[44px] rounded-2xl border border-slate-300 bg-white px-4 text-xs font-extrabold text-slate-700"
               >
                 إلغاء
               </button>
@@ -844,7 +889,7 @@ export function LedgerScreen({
                 type="button"
                 disabled={busyPdf}
                 onClick={handleConfirmPrint}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl bg-[#0D47A1] px-5 text-xs font-extrabold text-white shadow"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl bg-[#0D47A1] px-4 text-xs font-extrabold text-white shadow"
               >
                 <Printer className="h-4 w-4" />
                 <span>طباعة A4</span>
@@ -853,11 +898,22 @@ export function LedgerScreen({
                 type="button"
                 disabled={busyPdf}
                 onClick={handleConfirmSendWhatsApp}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl bg-[#16A34A] px-6 text-xs font-extrabold text-white shadow disabled:opacity-60"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl bg-[#16A34A] px-5 text-xs font-extrabold text-white shadow disabled:opacity-60"
               >
                 <MessageCircle className="h-4 w-4" />
-                <span>{busyPdf ? 'جارٍ إنشاء PDF...' : 'إرسال'}</span>
+                <span>{busyPdf ? 'جارٍ التجهيز...' : 'إرسال PDF بالواتساب'}</span>
               </button>
+              {directWhatsappUrl && (
+                <a
+                  href={directWhatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-[#16A34A] bg-[#ECFDF5] px-4 text-xs font-extrabold text-[#15803D]"
+                >
+                  <MessageCircle className="h-4 w-4" />
+                  <span>فتح واتساب</span>
+                </a>
+              )}
             </div>
           </div>
         </div>
