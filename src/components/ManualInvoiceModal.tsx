@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   FileImage,
   Plus,
@@ -16,23 +16,34 @@ import {
   Invoice,
   InvoiceItemLine,
 } from '../types';
-import { formatAmount, todayIsoDate, uid } from '../utils/format';
+import {
+  formatAmount,
+  generateNextInvoiceNumber,
+  todayIsoDate,
+  uid,
+} from '../utils/format';
 
 interface ManualInvoiceModalProps {
   open: boolean;
   customers: Customer[];
   items: CatalogItem[];
+  existingInvoiceNumbers?: string[];
   initialCustomerId?: string;
   initialPaymentType?: 'cash' | 'credit';
   onClose: () => void;
   onSaveCustomerInline: (customer: Customer) => void;
-  onSaveInvoice: (invoice: Invoice, createInstallmentDueDate?: string) => void;
+  onSaveInvoice: (
+    invoice: Invoice,
+    createInstallmentDueDate?: string,
+    asDraft?: boolean,
+  ) => void;
 }
 
 export function ManualInvoiceModal({
   open,
   customers,
   items,
+  existingInvoiceNumbers = [],
   initialCustomerId,
   initialPaymentType = 'credit',
   onClose,
@@ -47,8 +58,8 @@ export function ManualInvoiceModal({
   const [newPhone, setNewPhone] = useState('');
   const [newAddress, setNewAddress] = useState('');
 
-  const [invoiceNumber, setInvoiceNumber] = useState(
-    `INV-${Math.floor(2100 + Math.random() * 790)}`,
+  const [invoiceNumber, setInvoiceNumber] = useState(() =>
+    generateNextInvoiceNumber(existingInvoiceNumbers),
   );
   const [date, setDate] = useState(todayIsoDate());
   const [currency, setCurrency] = useState<Currency>('YER');
@@ -76,6 +87,31 @@ export function ManualInvoiceModal({
   );
 
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setCustomerMode('existing');
+    setCustomerId(initialCustomerId ?? customers[0]?.id ?? '');
+    setNewName('');
+    setNewPhone('');
+    setNewAddress('');
+    setInvoiceNumber(generateNextInvoiceNumber(existingInvoiceNumbers));
+    setDate(todayIsoDate());
+    setAmount('');
+    setPaidAmount('0');
+    setPaymentType(initialPaymentType);
+    setNotes('');
+    setInvoiceImage(undefined);
+    setDueDate('');
+    setLines([]);
+    setPickItemId(items[0]?.id ?? '');
+    setPickQty('1');
+    setGuaranteeType('ضمانة تجارية موقعة');
+    setGuarantors([{ id: uid('g'), name: '', phone: '' }]);
+    setGuaranteeImage(undefined);
+    setError('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialCustomerId, initialPaymentType]);
 
   if (!open) return null;
 
@@ -116,8 +152,7 @@ export function ManualInvoiceModal({
       ? numericAmount
       : Math.max(0, Math.min(numericAmount, Number(paidAmount) || 0));
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitWithMode = (asDraft: boolean) => {
     setError('');
 
     let targetCustId = customerId;
@@ -153,33 +188,44 @@ export function ManualInvoiceModal({
     const hasItems = lines.length > 0;
     const invoice: Invoice = {
       id: uid('inv'),
-      invoiceNumber: invoiceNumber.trim() || `INV-${Date.now().toString().slice(-4)}`,
+      invoiceNumber:
+        invoiceNumber.trim() || generateNextInvoiceNumber(existingInvoiceNumbers),
       customerId: targetCustId,
       date: date || todayIsoDate(),
       amount: numericAmount,
-      paidAmount: numericPaid,
+      paidAmount: asDraft ? 0 : numericPaid,
       currency,
       paymentType,
       source: hasItems ? 'instant' : 'manual_upload',
       imageDataUrl: invoiceImage,
       status: hasItems ? 'complete' : 'incomplete_items',
+      docStatus: asDraft ? 'draft' : 'approved',
       items: lines,
       stockDeductedMap: {}, // App.tsx computes delta deduction cleanly once!
       guarantee:
         paymentType === 'credit'
           ? {
-              type: guaranteeType.trim() || 'ضمان تجاري',
+              type: guaranteeType.trim() || 'ضمانة تجارية',
               guarantors: cleanGuarantors,
               imageDataUrl: guaranteeImage,
-              active: numericAmount - numericPaid > 0,
+              active: !asDraft && numericAmount - numericPaid > 0,
             }
           : undefined,
       notes: notes.trim(),
       createdAt: new Date().toISOString(),
     };
 
-    onSaveInvoice(invoice, paymentType === 'credit' && dueDate ? dueDate : undefined);
+    onSaveInvoice(
+      invoice,
+      !asDraft && paymentType === 'credit' && dueDate ? dueDate : undefined,
+      asDraft,
+    );
     onClose();
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitWithMode(false);
   };
 
   return (
@@ -371,7 +417,9 @@ export function ManualInvoiceModal({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-bold text-slate-600">موعد القسط (اختياري)</label>
+                  <label className="text-[11px] font-bold text-slate-600">
+                    موعد القسط (تذكير فقط)
+                  </label>
                   <input
                     type="date"
                     value={dueDate}
@@ -382,6 +430,11 @@ export function ManualInvoiceModal({
               </>
             )}
           </div>
+          {paymentType === 'credit' && (
+            <p className="rounded-xl bg-[#EFF6FF] px-3 py-2 text-[11px] font-bold text-[#0D47A1]">
+              عند الاعتماد: تُقيد كامل قيمة الفاتورة كحركة مدينة، وتُسجل أي دفعة مقدمة بسند قبض مستقل كحركة دائنة. جدولة القسط تاريخ استحقاق فقط ولا تؤثر في الكشف أو الرصيد حتى يُسدد فعلاً.
+            </p>
+          )}
 
           {/* Upload Manual Invoice Photo */}
           <div className="rounded-2xl border-2 border-dashed border-[#93C5FD] bg-[#F0F7FF] p-3.5">
@@ -597,19 +650,30 @@ export function ManualInvoiceModal({
 
           {error && <p className="text-xs font-bold text-[#DC2626]">{error}</p>}
 
-          <div className="flex gap-2.5 pt-2">
+          <div className="rounded-2xl border border-[#DBEAFE] bg-[#F8FBFF] p-2.5 text-[11px] font-bold text-slate-600">
+            حفظها كـ <strong className="text-[#0D47A1]">مسودة</strong> يتيح تعديل الأصناف والمبلغ دون ترحيلها للكشف أو المخزون. أما <strong className="text-[#92400E]">الاعتماد</strong> فيرحّلها للكشف ويقفل مبلغها وأصنافها (ويمكن إكمال أصناف الفاتورة اليدوية الناقصة لاحقاً دون تغيير مبلغها).
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-12">
+            <button
+              type="button"
+              onClick={() => submitWithMode(true)}
+              className="m3-expressive-btn min-h-[48px] rounded-2xl border-2 border-[#0D47A1] bg-white px-4 text-xs font-extrabold text-[#0D47A1] sm:col-span-5"
+            >
+              حفظ كمسودة (قابل للتعديل)
+            </button>
             <button
               type="submit"
-              className="m3-expressive-btn flex-1 min-h-[48px] rounded-2xl bg-gradient-to-l from-[#FACC15] to-[#EAB308] text-sm font-extrabold text-[#071633] shadow-lg"
+              className="m3-expressive-btn min-h-[48px] rounded-2xl bg-gradient-to-l from-[#FACC15] to-[#EAB308] px-4 text-xs font-extrabold text-[#071633] shadow-lg sm:col-span-5 sm:text-sm"
             >
               {lines.length > 0
-                ? 'حفظ الفاتورة وخصم المخزون'
-                : 'حفظ الفاتورة الآن (إكمال الأصناف لاحقاً)'}
+                ? 'اعتماد الفاتورة وترحيلها للكشف'
+                : 'اعتماد (إكمال الأصناف لاحقاً)'}
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[48px] rounded-2xl border border-[#DBEAFE] px-4 text-sm font-bold text-slate-600"
+              className="min-h-[48px] rounded-2xl border border-[#DBEAFE] px-4 text-xs font-bold text-slate-600 sm:col-span-2"
             >
               إلغاء
             </button>

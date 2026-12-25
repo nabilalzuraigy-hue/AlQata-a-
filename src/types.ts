@@ -102,6 +102,8 @@ export interface Invoice {
   items: InvoiceItemLine[];
   stockDeductedMap: Record<string, number>; // catalogItemId -> deducted qty so edits only adjust delta!
   guarantee?: GuaranteeInfo;
+  docStatus?: 'draft' | 'approved'; // draft = editable; approved (or has payment) = locked
+  approvedAt?: string;
   notes: string;
   createdAt: string;
 }
@@ -122,9 +124,12 @@ export interface ReceiptVoucher {
 }
 
 export type LedgerEntryType =
+  | 'invoice_debit'
   | 'cash_sale'
   | 'credit_remaining'
   | 'receipt_voucher'
+  | 'return'
+  | 'adjustment'
   | 'manual';
 
 export interface LedgerEntry {

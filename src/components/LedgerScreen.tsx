@@ -101,10 +101,12 @@ export function LedgerScreen({
     null,
   );
 
-  // Manual Entry Form
+  // Return / Adjustment Form (linked strictly to an approved invoice)
   const [entryCustId, setEntryCustId] = useState(
     initialCustomerId ?? customers[0]?.id ?? '',
   );
+  const [entryInvoiceId, setEntryInvoiceId] = useState<string>('');
+  const [entryTypeKind, setEntryTypeKind] = useState<'return' | 'adjustment'>('return');
   const [entryDate, setEntryDate] = useState(todayIsoDate());
   const [entryDesc, setEntryDesc] = useState('');
   const [entryCur, setEntryCur] = useState<Currency>('YER');
@@ -173,14 +175,18 @@ export function LedgerScreen({
       : base.filter((e) => e.currency === currencyFilter);
   }, [activeCustomer, currencyFilter, ledgerEntries]);
 
-  const openCreditInvoicesForVoucher = useMemo(() => {
+  const openInvoicesForVoucher = useMemo(() => {
     return invoices.filter(
       (inv) =>
-        inv.customerId === vCustId &&
-        inv.paymentType === 'credit' &&
-        inv.amount - inv.paidAmount > 0.009,
+        inv.customerId === vCustId && inv.amount - inv.paidAmount > 0.009,
     );
   }, [invoices, vCustId]);
+
+  const approvedInvoicesForAdjustment = useMemo(() => {
+    return invoices.filter(
+      (inv) => inv.customerId === entryCustId && inv.docStatus !== 'draft',
+    );
+  }, [entryCustId, invoices]);
 
   const handleOpenPreview = (mode: 'whatsapp' | 'print') => {
     if (!activeCustomer) return;
@@ -327,29 +333,40 @@ export function LedgerScreen({
 
   const handleAddManual = (e: React.FormEvent) => {
     e.preventDefault();
+    const targetInv = approvedInvoicesForAdjustment.find(
+      (i) => i.id === entryInvoiceId,
+    );
     const amt = Number(entryAmount) || 0;
-    if (!entryCustId || amt <= 0) return;
+    if (!entryCustId || !targetInv || amt <= 0 || !entryDesc.trim()) return;
+    const typeLabel = entryTypeKind === 'return' ? 'مرتجع' : 'تسوية';
+    const isCreditSide = entryTypeKind === 'return' ? true : entryKind === 'credit';
     onAddEntry({
       id: uid('led'),
-      customerId: entryCustId,
-      entryType: 'manual',
+      customerId: targetInv.customerId,
+      invoiceId: targetInv.id,
+      entryType: entryTypeKind,
       date: entryDate || todayIsoDate(),
-      description:
-        entryDesc.trim() || (entryKind === 'credit' ? 'قيد دائن يدوي' : 'قيد مدين يدوي'),
-      currency: entryCur,
-      debit: entryKind === 'debit' ? amt : 0,
-      credit: entryKind === 'credit' ? amt : 0,
+      description: `${typeLabel} على فاتورة #${targetInv.invoiceNumber} - ${entryDesc.trim()}`,
+      currency: targetInv.currency,
+      debit: isCreditSide ? 0 : amt,
+      credit: isCreditSide ? amt : 0,
       createdAt: new Date().toISOString(),
     });
+    setEntryInvoiceId('');
     setEntryAmount('');
     setEntryDesc('');
     setAddOpen(false);
+    setNotice({
+      kind: 'success',
+      text: `تم تسجيل حركة ${typeLabel} مرتبطة بالفاتورة #${targetInv.invoiceNumber}.`,
+    });
   };
 
   const handleSubmitVoucher = (e: React.FormEvent) => {
     e.preventDefault();
-    const targetInv = openCreditInvoicesForVoucher.find((i) => i.id === vInvoiceId);
-    const targetCur: Currency = targetInv ? targetInv.currency : vCur;
+    const targetInv = openInvoicesForVoucher.find((i) => i.id === vInvoiceId);
+    if (!targetInv) return;
+    const targetCur: Currency = targetInv.currency;
 
     let appliedAmount = Number(vAmount) || 0;
     let origCur: Currency | undefined;
@@ -372,11 +389,9 @@ export function LedgerScreen({
 
     if (!vCustId || appliedAmount <= 0) return;
     onAddReceiptVoucher({
-      customerId: vCustId,
-      invoiceId: targetInv?.id,
-      amount: targetInv
-        ? Math.min(appliedAmount, Math.max(0, targetInv.amount - targetInv.paidAmount))
-        : appliedAmount,
+      customerId: targetInv.customerId,
+      invoiceId: targetInv.id,
+      amount: Math.min(appliedAmount, Math.max(0, targetInv.amount - targetInv.paidAmount)),
       currency: targetCur,
       originalCurrency: origCur,
       originalAmount: origAmt,
@@ -393,7 +408,7 @@ export function LedgerScreen({
     setVoucherOpen(false);
     setNotice({
       kind: 'success',
-      text: 'تم إصدار سند القبض وتحديث الأرصدة والديون تلقائياً.',
+      text: `تم إصدار سند القبض وربطه بالفاتورة #${targetInv.invoiceNumber} وتحديث الأرصدة تلقائياً.`,
     });
   };
 
@@ -556,11 +571,19 @@ export function LedgerScreen({
 
           <button
             type="button"
-            onClick={() => setAddOpen(true)}
+            onClick={() => {
+              setEntryCustId(
+                selectedCustomerId !== 'all'
+                  ? selectedCustomerId
+                  : customers[0]?.id ?? '',
+              );
+              setEntryInvoiceId('');
+              setAddOpen(true);
+            }}
             className="m3-expressive-btn inline-flex min-h-[42px] items-center gap-1.5 rounded-2xl bg-[#EAB308] px-3.5 text-xs font-extrabold text-[#071633] shadow-sm"
           >
             <Plus className="h-4 w-4" />
-            <span>قيد جديد</span>
+            <span>مرتجع / تسوية</span>
           </button>
         </div>
 
@@ -1039,10 +1062,11 @@ export function LedgerScreen({
             </select>
 
             <select
+              required
               value={vInvoiceId}
               onChange={(e) => {
                 setVInvoiceId(e.target.value);
-                const found = openCreditInvoicesForVoucher.find(
+                const found = openInvoicesForVoucher.find(
                   (i) => i.id === e.target.value,
                 );
                 if (found) {
@@ -1052,14 +1076,20 @@ export function LedgerScreen({
               }}
               className="min-h-[42px] w-full rounded-xl border border-[#BFDBFE] bg-white px-3 text-xs font-bold outline-none"
             >
-              <option value="">سند قبض عام على الحساب</option>
-              {openCreditInvoicesForVoucher.map((inv) => (
+              <option value="">— اختر الفاتورة المرتبطة (إلزامي) —</option>
+              {openInvoicesForVoucher.map((inv) => (
                 <option key={inv.id} value={inv.id}>
                   فاتورة #{inv.invoiceNumber} — متبقي{' '}
                   {formatAmount(inv.amount - inv.paidAmount, inv.currency)}
+                  {inv.docStatus === 'draft' ? ' (مسودة — ستُعتمد وتُقفل)' : ''}
                 </option>
               ))}
             </select>
+            {openInvoicesForVoucher.length === 0 && (
+              <p className="text-[11px] font-bold text-[#B91C1C]">
+                لا توجد فواتير مفتوحة لهذا الزبون — يجب اختيار فاتورة لإصدار سند قبض.
+              </p>
+            )}
 
             {/* Cross-currency toggle */}
             <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-[#DBEAFE] bg-[#F8FBFF] px-3 py-2 text-xs font-bold text-[#0D47A1]">
@@ -1199,7 +1229,8 @@ export function LedgerScreen({
             />
             <button
               type="submit"
-              className="min-h-[46px] w-full rounded-2xl bg-[#16A34A] text-sm font-extrabold text-white"
+              disabled={!vInvoiceId}
+              className="min-h-[46px] w-full rounded-2xl bg-[#16A34A] text-sm font-extrabold text-white disabled:opacity-50"
             >
               اعتماد وإصدار سند القبض
             </button>
@@ -1219,7 +1250,9 @@ export function LedgerScreen({
             className="page-expand-in w-full max-w-md space-y-3 rounded-3xl bg-white p-5 shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-[#DBEAFE] pb-3">
-              <h3 className="text-lg font-extrabold text-[#071633]">إضافة قيد حساب</h3>
+              <h3 className="text-lg font-extrabold text-[#071633]">
+                مرتجع / تسوية مرتبطة بفاتورة
+              </h3>
               <button
                 type="button"
                 onClick={() => setAddOpen(false)}
@@ -1230,7 +1263,10 @@ export function LedgerScreen({
             </div>
             <select
               value={entryCustId}
-              onChange={(e) => setEntryCustId(e.target.value)}
+              onChange={(e) => {
+                setEntryCustId(e.target.value);
+                setEntryInvoiceId('');
+              }}
               className="min-h-[42px] w-full rounded-xl border border-[#BFDBFE] bg-white px-3 text-sm font-bold outline-none"
             >
               {customers.map((c) => (
@@ -1239,33 +1275,89 @@ export function LedgerScreen({
                 </option>
               ))}
             </select>
+            <select
+              required
+              value={entryInvoiceId}
+              onChange={(e) => {
+                setEntryInvoiceId(e.target.value);
+                const found = approvedInvoicesForAdjustment.find(
+                  (i) => i.id === e.target.value,
+                );
+                if (found) setEntryCur(found.currency);
+              }}
+              className="min-h-[42px] w-full rounded-xl border border-[#BFDBFE] bg-white px-3 text-xs font-bold outline-none"
+            >
+              <option value="">— اختر الفاتورة المعتمدة (إلزامي) —</option>
+              {approvedInvoicesForAdjustment.map((inv) => (
+                <option key={inv.id} value={inv.id}>
+                  فاتورة #{inv.invoiceNumber} — {formatAmount(inv.amount, inv.currency)}
+                </option>
+              ))}
+            </select>
+            {approvedInvoicesForAdjustment.length === 0 && (
+              <p className="text-[11px] font-bold text-[#B91C1C]">
+                لا توجد فواتير معتمدة لهذا الزبون لربط المرتجع أو التسوية بها.
+              </p>
+            )}
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setEntryKind('credit')}
+                onClick={() => {
+                  setEntryTypeKind('return');
+                  setEntryKind('credit');
+                }}
                 className={`min-h-[40px] rounded-xl text-xs font-extrabold ${
-                  entryKind === 'credit'
-                    ? 'bg-[#16A34A] text-white'
+                  entryTypeKind === 'return'
+                    ? 'bg-[#BE123C] text-white'
                     : 'border border-[#DBEAFE] bg-white text-slate-600'
                 }`}
               >
-                دائن (سداد له)
+                مرتجع (دائن له)
               </button>
               <button
                 type="button"
-                onClick={() => setEntryKind('debit')}
+                onClick={() => setEntryTypeKind('adjustment')}
                 className={`min-h-[40px] rounded-xl text-xs font-extrabold ${
-                  entryKind === 'debit'
-                    ? 'bg-[#DC2626] text-white'
+                  entryTypeKind === 'adjustment'
+                    ? 'bg-[#0D47A1] text-white'
                     : 'border border-[#DBEAFE] bg-white text-slate-600'
                 }`}
               >
-                مدين (عليه)
+                تسوية حساب
               </button>
             </div>
+            {entryTypeKind === 'adjustment' && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEntryKind('credit')}
+                  className={`min-h-[38px] rounded-xl text-xs font-extrabold ${
+                    entryKind === 'credit'
+                      ? 'bg-[#16A34A] text-white'
+                      : 'border border-[#DBEAFE] bg-white text-slate-600'
+                  }`}
+                >
+                  دائن (له)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEntryKind('debit')}
+                  className={`min-h-[38px] rounded-xl text-xs font-extrabold ${
+                    entryKind === 'debit'
+                      ? 'bg-[#DC2626] text-white'
+                      : 'border border-[#DBEAFE] bg-white text-slate-600'
+                  }`}
+                >
+                  مدين (عليه)
+                </button>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2.5">
               <input
                 type="number"
+                required
+                min={0.01}
+                step="any"
                 value={entryAmount}
                 onChange={(e) => setEntryAmount(e.target.value)}
                 dir="ltr"
@@ -1274,8 +1366,9 @@ export function LedgerScreen({
               />
               <select
                 value={entryCur}
+                disabled={Boolean(entryInvoiceId)}
                 onChange={(e) => setEntryCur(e.target.value as Currency)}
-                className="min-h-[42px] rounded-xl border border-[#BFDBFE] bg-white px-3 text-xs font-bold outline-none"
+                className="min-h-[42px] rounded-xl border border-[#BFDBFE] bg-white px-3 text-xs font-bold outline-none disabled:bg-slate-100"
               >
                 {CURRENCIES.map((c) => (
                   <option key={c.code} value={c.code}>
@@ -1292,16 +1385,18 @@ export function LedgerScreen({
             />
             <input
               type="text"
+              required
               value={entryDesc}
               onChange={(e) => setEntryDesc(e.target.value)}
-              placeholder="البيان / الوصف"
+              placeholder="سبب المرتجع أو التسوية *"
               className="min-h-[42px] w-full rounded-xl border border-[#BFDBFE] px-3 text-sm outline-none"
             />
             <button
               type="submit"
-              className="min-h-[46px] w-full rounded-2xl bg-[#0D47A1] text-sm font-extrabold text-white"
+              disabled={!entryInvoiceId || Number(entryAmount) <= 0 || !entryDesc.trim()}
+              className="min-h-[46px] w-full rounded-2xl bg-[#0D47A1] text-sm font-extrabold text-white disabled:opacity-50"
             >
-              حفظ القيد
+              ترحيل الحركة المرتبطة بالفاتورة
             </button>
           </form>
         </div>

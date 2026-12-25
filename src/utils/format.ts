@@ -90,3 +90,15 @@ export function generateNextVoucherNumber(existingNumbers: string[]): string {
   }
   return `RV-${maxNum + 1}`;
 }
+
+export function generateNextInvoiceNumber(existingNumbers: string[]): string {
+  let maxNum = 2092;
+  for (const num of existingNumbers) {
+    const match = /(\d+)$/.exec(num);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (!Number.isNaN(parsed) && parsed > maxNum) maxNum = parsed;
+    }
+  }
+  return `INV-${maxNum + 1}`;
+}

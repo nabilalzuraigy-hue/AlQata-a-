@@ -3,12 +3,16 @@ import {
   AlertTriangle,
   ArrowRight,
   Banknote,
+  CalendarClock,
+  CheckCircle2,
   FileImage,
   FileText,
+  Lock,
   MapPin,
   MessageCircle,
   Phone,
   Plus,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   Upload,
@@ -20,11 +24,14 @@ import {
   Currency,
   Customer,
   Guarantor,
+  Installment,
   Invoice,
+  ReceiptVoucher,
 } from '../types';
 import {
   formatAmount,
   normalizePhoneForWhatsapp,
+  todayIsoDate,
   uid,
 } from '../utils/format';
 import { InvoiceCompleteModal } from './InvoiceCompleteModal';
@@ -32,13 +39,31 @@ import { InvoiceCompleteModal } from './InvoiceCompleteModal';
 interface CustomerProfilePageProps {
   customer: Customer;
   invoices: Invoice[];
+  receiptVouchers: ReceiptVoucher[];
+  installments: Installment[];
   items: CatalogItem[];
   initialFocusInvoiceId?: string;
   onBack: () => void;
   onOpenManualInvoice: (customerId: string) => void;
   onOpenLedgerStatement: (customerId: string) => void;
   onUpdateInvoiceWithItems: (invoice: Invoice) => void;
+  onApproveInvoice: (invoiceId: string) => void;
   onRecordPayment: (invoiceId: string, amount: number) => void;
+  onScheduleInstallment: (params: {
+    invoiceId: string;
+    amount: number;
+    dueDate: string;
+    notes: string;
+  }) => void;
+  onMarkInstallmentPaid: (instId: string) => void;
+  onAddAdjustmentOrReturn: (params: {
+    invoiceId: string;
+    kind: 'return' | 'adjustment';
+    side: 'credit' | 'debit';
+    amount: number;
+    date: string;
+    reason: string;
+  }) => void;
   onUpdateGuarantee: (invoiceId: string, guarantee: NonNullable<Invoice['guarantee']>) => void;
   onCancelInvoice: (invoiceId: string) => void;
 }
@@ -53,13 +78,19 @@ function getInitials(name: string): string {
 export function CustomerProfilePage({
   customer,
   invoices,
+  receiptVouchers,
+  installments,
   items,
   initialFocusInvoiceId,
   onBack,
   onOpenManualInvoice,
   onOpenLedgerStatement,
   onUpdateInvoiceWithItems,
+  onApproveInvoice,
   onRecordPayment,
+  onScheduleInstallment,
+  onMarkInstallmentPaid,
+  onAddAdjustmentOrReturn,
   onUpdateGuarantee,
   onCancelInvoice,
 }: CustomerProfilePageProps) {
@@ -72,6 +103,20 @@ export function CustomerProfilePage({
   const [payModalInv, setPayModalInv] = useState<Invoice | null>(null);
   const [payAmount, setPayAmount] = useState('');
 
+  // Inline Schedule Installment Modal (linked directly to invoice)
+  const [schedModalInv, setSchedModalInv] = useState<Invoice | null>(null);
+  const [schedAmount, setSchedAmount] = useState('');
+  const [schedDueDate, setSchedDueDate] = useState(todayIsoDate());
+  const [schedNotes, setSchedNotes] = useState('');
+
+  // Inline Return / Adjustment Modal (for locked approved invoices)
+  const [adjModalInv, setAdjModalInv] = useState<Invoice | null>(null);
+  const [adjKind, setAdjKind] = useState<'return' | 'adjustment'>('return');
+  const [adjSide, setAdjSide] = useState<'credit' | 'debit'>('credit');
+  const [adjAmount, setAdjAmount] = useState('');
+  const [adjDate, setAdjDate] = useState(todayIsoDate());
+  const [adjReason, setAdjReason] = useState('');
+
   // Edit Guarantee Modal
   const [editGuarInv, setEditGuarInv] = useState<Invoice | null>(null);
   const [gType, setGType] = useState('');
@@ -83,25 +128,26 @@ export function CustomerProfilePage({
     () =>
       invoices
         .filter((i) => i.customerId === customer.id)
-        .sort((a, b) => b.date.localeCompare(a.date)),
+        .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)),
     [customer.id, invoices],
   );
 
-  // Separate totals by payment type and currency (NEVER mix currencies!)
-  const cashTotals = useMemo(() => {
+  // Actual cash paid strictly = sum of actual ReceiptVouchers for this customer per currency
+  const actualPaidTotals = useMemo(() => {
     const map: Record<Currency, number> = { YER: 0, SAR: 0, USD: 0 };
-    customerInvoices
-      .filter((i) => i.paymentType === 'cash')
-      .forEach((i) => {
-        map[i.currency] += i.amount;
+    receiptVouchers
+      .filter((v) => v.customerId === customer.id)
+      .forEach((v) => {
+        map[v.currency] += v.amount;
       });
     return map;
-  }, [customerInvoices]);
+  }, [customer.id, receiptVouchers]);
 
+  // Credit remaining strictly derived from approved credit invoices (drafts never affect debt!)
   const creditRemainingTotals = useMemo(() => {
     const map: Record<Currency, number> = { YER: 0, SAR: 0, USD: 0 };
     customerInvoices
-      .filter((i) => i.paymentType === 'credit')
+      .filter((i) => i.docStatus !== 'draft' && i.paymentType === 'credit')
       .forEach((i) => {
         map[i.currency] += Math.max(0, i.amount - i.paidAmount);
       });
@@ -109,7 +155,7 @@ export function CustomerProfilePage({
   }, [customerInvoices]);
 
   const activeCreditWithGuarantee = customerInvoices.filter(
-    (i) => i.paymentType === 'credit' && i.amount - i.paidAmount > 0,
+    (i) => i.docStatus !== 'draft' && i.paymentType === 'credit' && i.amount - i.paidAmount > 0,
   );
 
   const primaryGuaranteeInv = activeCreditWithGuarantee[0] ?? null;
@@ -146,6 +192,40 @@ export function CustomerProfilePage({
     onRecordPayment(payModalInv.id, Math.min(val, maxRem));
     setPayModalInv(null);
     setPayAmount('');
+  };
+
+  const handleConfirmSchedule = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!schedModalInv) return;
+    const val = Number(schedAmount);
+    if (!val || val <= 0 || !schedDueDate) return;
+    onScheduleInstallment({
+      invoiceId: schedModalInv.id,
+      amount: val,
+      dueDate: schedDueDate,
+      notes: schedNotes.trim(),
+    });
+    setSchedModalInv(null);
+    setSchedAmount('');
+    setSchedNotes('');
+  };
+
+  const handleConfirmAdjustment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjModalInv) return;
+    const val = Number(adjAmount);
+    if (!val || val <= 0 || !adjReason.trim()) return;
+    onAddAdjustmentOrReturn({
+      invoiceId: adjModalInv.id,
+      kind: adjKind,
+      side: adjKind === 'return' ? 'credit' : adjSide,
+      amount: val,
+      date: adjDate || todayIsoDate(),
+      reason: adjReason.trim(),
+    });
+    setAdjModalInv(null);
+    setAdjAmount('');
+    setAdjReason('');
   };
 
   const waPhone = normalizePhoneForWhatsapp(customer.phone);
@@ -256,15 +336,15 @@ export function CustomerProfilePage({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="rounded-3xl border border-emerald-200 bg-gradient-to-l from-[#ECFDF5] to-white p-4 shadow-sm">
             <div className="text-xs font-extrabold text-[#047857]">
-              إجمالي النقد المسدد
+              إجمالي النقد المسدد (الدفعات الفعلية)
             </div>
             <div className="mt-1.5 text-[#065F46]">
-              {renderCurrencyLines(cashTotals, '0')}
+              {renderCurrencyLines(actualPaidTotals, '0')}
             </div>
           </div>
           <div className="rounded-3xl border border-amber-200 bg-gradient-to-l from-[#FFFBEB] to-white p-4 shadow-sm">
             <div className="text-xs font-extrabold text-[#B45309]">
-              المتبقي من الآجل (الديون)
+              المتبقي من الآجل (الديون المعتمدة)
             </div>
             <div className="mt-1.5 text-[#92400E]">
               {renderCurrencyLines(creditRemainingTotals, '0')}
@@ -279,7 +359,7 @@ export function CustomerProfilePage({
               الفواتير ({customerInvoices.length})
             </h3>
             <span className="text-xs font-semibold text-slate-500">
-              اضغط على أي فاتورة لإكمال أو تعديل الأصناف
+              المعتمدة مقفلة — التصحيح بمرتجع أو تسوية
             </span>
           </div>
 
@@ -290,7 +370,12 @@ export function CustomerProfilePage({
           ) : (
             <div className="space-y-3">
               {customerInvoices.map((inv) => {
-                const rem = Math.max(0, inv.amount - inv.paidAmount);
+                const invVouchers = receiptVouchers.filter((v) => v.invoiceId === inv.id);
+                const invInsts = installments.filter((x) => x.invoiceId === inv.id);
+                const remainingInsts = invInsts.filter((x) => x.status === 'remaining');
+                const paidFromVouchers = invVouchers.reduce((s, v) => s + v.amount, 0);
+                const rem = Math.max(0, inv.amount - paidFromVouchers);
+                const isDraft = inv.docStatus === 'draft' && invVouchers.length === 0;
                 const itemsTotal = inv.items.reduce(
                   (s, l) => s + l.quantity * l.unitPrice,
                   0,
@@ -303,11 +388,13 @@ export function CustomerProfilePage({
                   <div
                     key={inv.id}
                     className={`rounded-3xl border bg-white p-4 shadow-sm transition ${
-                      isIncomplete
-                        ? 'border-amber-300 bg-[#FFFDF5]'
-                        : hasMismatch
-                          ? 'border-amber-300'
-                          : 'border-[#DBEAFE]'
+                      isDraft
+                        ? 'border-sky-300 bg-[#F8FBFF]'
+                        : isIncomplete
+                          ? 'border-amber-300 bg-[#FFFDF5]'
+                          : hasMismatch
+                            ? 'border-amber-300'
+                            : 'border-[#DBEAFE]'
                     }`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -334,7 +421,7 @@ export function CustomerProfilePage({
                         )}
 
                         <div>
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-mono text-sm font-extrabold text-[#071633]">
                               #{inv.invoiceNumber}
                             </span>
@@ -353,6 +440,16 @@ export function CustomerProfilePage({
                                   ? 'آجل'
                                   : 'آجل مسدد'}
                             </span>
+                            {isDraft ? (
+                              <span className="rounded-xl bg-[#DBEAFE] px-2 py-0.5 text-[10px] font-extrabold text-[#0D47A1]">
+                                مسودة قابلة للتعديل
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-xl bg-slate-100 px-2 py-0.5 text-[10px] font-extrabold text-slate-700">
+                                <Lock className="h-3 w-3" />
+                                {invVouchers.length > 0 ? 'مقفلة (عليها دفعة)' : 'معتمدة ومقفلة'}
+                              </span>
+                            )}
                             {isIncomplete && (
                               <span className="inline-flex items-center gap-1 rounded-xl bg-[#EAB308] px-2 py-0.5 text-[10px] font-extrabold text-[#071633]">
                                 <AlertTriangle className="h-3 w-3" />
@@ -366,7 +463,7 @@ export function CustomerProfilePage({
                             )}
                           </div>
                           <div className="mt-0.5 text-xs text-slate-500">
-                            {inv.date} · {inv.items.length} أصناف مسجلة
+                            {inv.date} · {inv.items.length} أصناف · {invVouchers.length} دفعة فعلية
                           </div>
                           {inv.notes && (
                             <p className="mt-1 text-xs font-semibold text-slate-600">
@@ -380,7 +477,12 @@ export function CustomerProfilePage({
                         <div className="font-mono text-base font-extrabold text-[#071633] tabular-nums">
                           {formatAmount(inv.amount, inv.currency)}
                         </div>
-                        {inv.paymentType === 'credit' && (
+                        {!isDraft && (
+                          <div className="mt-0.5 font-mono text-[11px] font-bold text-[#15803D] tabular-nums">
+                            المسدد: {formatAmount(paidFromVouchers, inv.currency)}
+                          </div>
+                        )}
+                        {!isDraft && inv.paymentType === 'credit' && (
                           <div className="mt-0.5 font-mono text-xs font-bold text-[#B91C1C] tabular-nums">
                             المتبقي: {formatAmount(rem, inv.currency)}
                           </div>
@@ -388,70 +490,169 @@ export function CustomerProfilePage({
                       </div>
                     </div>
 
-                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-                      <button
-                        type="button"
-                        onClick={() => setCompleteInv(inv)}
-                        className="m3-expressive-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0D47A1] px-3.5 text-xs font-extrabold text-white"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>{isIncomplete ? 'إكمال الأصناف' : 'تعديل الأصناف'}</span>
-                      </button>
+                    {/* Linked Installment Reminders on the Invoice Card */}
+                    {remainingInsts.length > 0 && (
+                      <div className="mt-2.5 space-y-1.5 rounded-2xl border border-amber-200 bg-[#FFFBEB] p-2.5">
+                        <div className="flex items-center gap-1.5 text-[10px] font-extrabold text-[#92400E]">
+                          <CalendarClock className="h-3.5 w-3.5" />
+                          <span>أقساط مجدولة (تذكير فقط — لا تؤثر في الرصيد حتى تُسدد):</span>
+                        </div>
+                        {remainingInsts.map((inst) => (
+                          <div
+                            key={inst.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-2.5 py-1.5 text-[11px]"
+                          >
+                            <span className="font-bold text-slate-700">
+                              استحقاق{' '}
+                              <span className="font-mono text-[#92400E]">{inst.dueDate}</span>
+                              {' · '}
+                              <span className="font-mono font-extrabold text-[#071633]">
+                                {formatAmount(inst.amount, inst.currency)}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onMarkInstallmentPaid(inst.id)}
+                              className="rounded-lg bg-[#16A34A] px-2.5 py-1 text-[10px] font-extrabold text-white"
+                            >
+                              تسديد الآن
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
-                      {inv.paymentType === 'credit' && rem > 0 && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                      {isDraft ? (
                         <>
                           <button
                             type="button"
-                            onClick={() => {
-                              setPayModalInv(inv);
-                              setPayAmount(String(rem));
-                            }}
+                            onClick={() => setCompleteInv(inv)}
+                            className="m3-expressive-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0D47A1] px-3.5 text-xs font-extrabold text-white"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>تعديل المسودة</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onApproveInvoice(inv.id)}
                             className="m3-expressive-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 text-xs font-extrabold text-white"
                           >
-                            <Banknote className="h-3.5 w-3.5" />
-                            <span>تسجيل دفعة</span>
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>اعتماد الفاتورة</span>
                           </button>
+                          {confirmCancelInvId === inv.id ? (
+                            <div className="mr-auto flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onCancelInvoice(inv.id);
+                                  setConfirmCancelInvId(null);
+                                }}
+                                className="min-h-[34px] rounded-xl bg-[#DC2626] px-3 text-[11px] font-extrabold text-white"
+                              >
+                                تأكيد الحذف
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmCancelInvId(null)}
+                                className="min-h-[34px] rounded-xl border border-slate-300 bg-white px-2.5 text-[11px] font-bold text-slate-600"
+                              >
+                                تراجع
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmCancelInvId(inv.id)}
+                              className="mr-auto inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-[#FEF2F2] px-2.5 text-[11px] font-bold text-[#B91C1C]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>حذف المسودة</span>
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <>
                           <button
                             type="button"
-                            onClick={() => openEditGuarantee(inv)}
-                            className="m3-expressive-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#DBEAFE] bg-[#F8FBFF] px-3 text-xs font-bold text-[#0D47A1]"
+                            onClick={() => setCompleteInv(inv)}
+                            className="m3-expressive-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0D47A1] px-3.5 text-xs font-extrabold text-white"
                           >
-                            <ShieldCheck className="h-3.5 w-3.5" />
-                            <span>الضمان</span>
+                            {isIncomplete ? (
+                              <Plus className="h-3.5 w-3.5" />
+                            ) : (
+                              <Lock className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {isIncomplete
+                                ? 'إكمال الأصناف (المبلغ ثابت)'
+                                : 'عرض الأصناف (مقفلة)'}
+                            </span>
                           </button>
-                        </>
-                      )}
 
-                      {confirmCancelInvId === inv.id ? (
-                        <div className="mr-auto flex items-center gap-1.5">
+                          {rem > 0 && inv.paymentType === 'credit' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPayModalInv(inv);
+                                  setPayAmount(String(rem));
+                                }}
+                                className="m3-expressive-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#16A34A] px-3.5 text-xs font-extrabold text-white"
+                              >
+                                <Banknote className="h-3.5 w-3.5" />
+                                <span>تسجيل دفعة</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSchedModalInv(inv);
+                                  setSchedAmount(String(rem));
+                                  setSchedDueDate(todayIsoDate());
+                                  setSchedNotes('');
+                                }}
+                                className="m3-expressive-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-300 bg-[#FFFBEB] px-3 text-xs font-extrabold text-[#92400E]"
+                              >
+                                <CalendarClock className="h-3.5 w-3.5" />
+                                <span>جدولة قسط</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditGuarantee(inv)}
+                                className="m3-expressive-btn inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#DBEAFE] bg-[#F8FBFF] px-3 text-xs font-bold text-[#0D47A1]"
+                              >
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                                <span>الضمان</span>
+                              </button>
+                            </>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => onOpenManualInvoice(customer.id)}
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 text-[11px] font-extrabold text-[#0D47A1]"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>فاتورة جديدة</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => {
-                              onCancelInvoice(inv.id);
-                              setConfirmCancelInvId(null);
+                              setAdjModalInv(inv);
+                              setAdjKind('return');
+                              setAdjSide('credit');
+                              setAdjAmount('');
+                              setAdjDate(todayIsoDate());
+                              setAdjReason('');
                             }}
-                            className="min-h-[34px] rounded-xl bg-[#DC2626] px-3 text-[11px] font-extrabold text-white"
+                            className="mr-auto inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-rose-200 bg-[#FFF1F2] px-2.5 text-[11px] font-extrabold text-[#BE123C]"
                           >
-                            تأكيد الإلغاء
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            <span>مرتجع / تسوية</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmCancelInvId(null)}
-                            className="min-h-[34px] rounded-xl border border-slate-300 bg-white px-2.5 text-[11px] font-bold text-slate-600"
-                          >
-                            تراجع
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmCancelInvId(inv.id)}
-                          className="mr-auto inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-red-200 bg-[#FEF2F2] px-2.5 text-[11px] font-bold text-[#B91C1C]"
-                          aria-label="إلغاء الفاتورة"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>إلغاء الفاتورة</span>
-                        </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -536,6 +737,11 @@ export function CustomerProfilePage({
         invoice={completeInv}
         items={items}
         customerName={customer.name}
+        hasPayments={
+          completeInv
+            ? receiptVouchers.some((v) => v.invoiceId === completeInv.id)
+            : false
+        }
         onClose={() => setCompleteInv(null)}
         onSaveItems={onUpdateInvoiceWithItems}
       />
@@ -574,7 +780,7 @@ export function CustomerProfilePage({
                 type="submit"
                 className="flex-1 min-h-[44px] rounded-2xl bg-[#16A34A] text-sm font-extrabold text-white"
               >
-                اعتماد الدفعة
+                اعتماد الدفعة (سند قبض دائن)
               </button>
               <button
                 type="button"
@@ -584,6 +790,185 @@ export function CustomerProfilePage({
                 إلغاء
               </button>
             </div>
+          </form>
+        </div>
+      )}
+
+      {/* Inline Schedule Installment Modal (linked directly to invoice) */}
+      {schedModalInv && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]"
+          onClick={() => setSchedModalInv(null)}
+        >
+          <form
+            onSubmit={handleConfirmSchedule}
+            onClick={(e) => e.stopPropagation()}
+            className="page-expand-in w-full max-w-sm space-y-3 rounded-3xl bg-white p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-[#DBEAFE] pb-2.5">
+              <h3 className="text-base font-extrabold text-[#071633]">
+                جدولة قسط — فاتورة #{schedModalInv.invoiceNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSchedModalInv(null)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="rounded-xl bg-[#FFFBEB] p-2.5 text-[11px] font-bold text-[#92400E]">
+              جدولة القسط تاريخ استحقاق فقط ولا تؤثر في كشف الحساب أو الرصيد حتى يُسدد فعلاً ويُصدر به سند قبض دائن.
+            </p>
+            <input
+              type="number"
+              value={schedAmount}
+              onChange={(e) => setSchedAmount(e.target.value)}
+              dir="ltr"
+              min={1}
+              max={Math.max(1, schedModalInv.amount - schedModalInv.paidAmount)}
+              placeholder="مبلغ القسط"
+              className="min-h-[44px] w-full rounded-xl border border-[#BFDBFE] px-3 font-mono text-base font-extrabold outline-none"
+            />
+            <input
+              type="date"
+              value={schedDueDate}
+              onChange={(e) => setSchedDueDate(e.target.value)}
+              className="min-h-[44px] w-full rounded-xl border border-[#BFDBFE] px-3 font-mono text-sm outline-none"
+            />
+            <input
+              type="text"
+              value={schedNotes}
+              onChange={(e) => setSchedNotes(e.target.value)}
+              placeholder="ملاحظة (اختياري)"
+              className="min-h-[42px] w-full rounded-xl border border-[#BFDBFE] px-3 text-sm outline-none"
+            />
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                className="flex-1 min-h-[44px] rounded-2xl bg-[#EAB308] text-sm font-extrabold text-[#071633]"
+              >
+                حفظ موعد القسط
+              </button>
+              <button
+                type="button"
+                onClick={() => setSchedModalInv(null)}
+                className="min-h-[44px] rounded-2xl border border-[#DBEAFE] px-4 text-sm font-bold text-slate-600"
+              >
+                إلغاء
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Inline Return / Adjustment Modal (for locked approved invoices) */}
+      {adjModalInv && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]"
+          onClick={() => setAdjModalInv(null)}
+        >
+          <form
+            onSubmit={handleConfirmAdjustment}
+            onClick={(e) => e.stopPropagation()}
+            className="page-expand-in w-full max-w-sm space-y-3 rounded-3xl bg-white p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-[#DBEAFE] pb-2.5">
+              <h3 className="text-base font-extrabold text-[#071633]">
+                مرتجع / تسوية — #{adjModalInv.invoiceNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAdjModalInv(null)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAdjKind('return');
+                  setAdjSide('credit');
+                }}
+                className={`min-h-[38px] rounded-xl text-xs font-extrabold ${
+                  adjKind === 'return'
+                    ? 'bg-[#BE123C] text-white'
+                    : 'border border-[#DBEAFE] bg-white text-slate-600'
+                }`}
+              >
+                مرتجع (دائن له)
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdjKind('adjustment')}
+                className={`min-h-[38px] rounded-xl text-xs font-extrabold ${
+                  adjKind === 'adjustment'
+                    ? 'bg-[#0D47A1] text-white'
+                    : 'border border-[#DBEAFE] bg-white text-slate-600'
+                }`}
+              >
+                تسوية حساب
+              </button>
+            </div>
+            {adjKind === 'adjustment' && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAdjSide('credit')}
+                  className={`min-h-[36px] rounded-xl text-xs font-extrabold ${
+                    adjSide === 'credit'
+                      ? 'bg-[#16A34A] text-white'
+                      : 'border border-[#DBEAFE] bg-white text-slate-600'
+                  }`}
+                >
+                  دائن (له)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdjSide('debit')}
+                  className={`min-h-[36px] rounded-xl text-xs font-extrabold ${
+                    adjSide === 'debit'
+                      ? 'bg-[#DC2626] text-white'
+                      : 'border border-[#DBEAFE] bg-white text-slate-600'
+                  }`}
+                >
+                  مدين (عليه)
+                </button>
+              </div>
+            )}
+            <input
+              type="number"
+              value={adjAmount}
+              onChange={(e) => setAdjAmount(e.target.value)}
+              dir="ltr"
+              min={0.01}
+              step="any"
+              required
+              placeholder="المبلغ"
+              className="min-h-[44px] w-full rounded-xl border border-[#BFDBFE] px-3 font-mono text-base font-extrabold outline-none"
+            />
+            <input
+              type="date"
+              value={adjDate}
+              onChange={(e) => setAdjDate(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[#BFDBFE] px-3 font-mono text-sm outline-none"
+            />
+            <input
+              type="text"
+              value={adjReason}
+              onChange={(e) => setAdjReason(e.target.value)}
+              required
+              placeholder="سبب المرتجع أو التسوية *"
+              className="min-h-[42px] w-full rounded-xl border border-[#BFDBFE] px-3 text-sm outline-none"
+            />
+            <button
+              type="submit"
+              className="min-h-[44px] w-full rounded-2xl bg-[#0D47A1] text-sm font-extrabold text-white"
+            >
+              ترحيل الحركة المرتبطة بالفاتورة
+            </button>
           </form>
         </div>
       )}

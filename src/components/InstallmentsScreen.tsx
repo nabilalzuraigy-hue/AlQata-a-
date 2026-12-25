@@ -8,12 +8,13 @@ import {
   X,
 } from 'lucide-react';
 import { CURRENCIES } from '../constants';
-import { Currency, Customer, Installment } from '../types';
+import { Currency, Customer, Installment, Invoice } from '../types';
 import { formatAmount, todayIsoDate, uid } from '../utils/format';
 import { SectorLogo } from './SectorLogo';
 
 interface InstallmentsScreenProps {
   customers: Customer[];
+  invoices: Invoice[];
   installments: Installment[];
   onBack: () => void;
   onSaveInstallment: (inst: Installment) => void;
@@ -31,6 +32,7 @@ function getInitials(name: string): string {
 
 export function InstallmentsScreen({
   customers,
+  invoices,
   installments,
   onBack,
   onSaveInstallment,
@@ -41,10 +43,23 @@ export function InstallmentsScreen({
   const [addOpen, setAddOpen] = useState(false);
 
   const [custId, setCustId] = useState(customers[0]?.id ?? '');
+  const [invoiceId, setInvoiceId] = useState('');
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState<Currency>('YER');
   const [dueDate, setDueDate] = useState(todayIsoDate());
   const [notes, setNotes] = useState('');
+
+  const openCreditInvoices = useMemo(
+    () =>
+      invoices.filter(
+        (inv) =>
+          inv.customerId === custId &&
+          inv.docStatus !== 'draft' &&
+          inv.paymentType === 'credit' &&
+          inv.amount - inv.paidAmount > 0.009,
+      ),
+    [custId, invoices],
+  );
 
   const today = todayIsoDate();
 
@@ -83,17 +98,20 @@ export function InstallmentsScreen({
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
+    const targetInv = openCreditInvoices.find((i) => i.id === invoiceId);
     const val = Number(amount) || 0;
-    if (!custId || val <= 0) return;
+    if (!custId || !targetInv || val <= 0) return;
     onSaveInstallment({
       id: uid('inst'),
       customerId: custId,
+      invoiceId: targetInv.id,
       amount: val,
-      currency,
+      currency: targetInv.currency,
       dueDate: dueDate || today,
       status: 'remaining',
-      notes: notes.trim(),
+      notes: notes.trim() || `قسط فاتورة #${targetInv.invoiceNumber}`,
     });
+    setInvoiceId('');
     setAmount('');
     setNotes('');
     setAddOpen(false);
@@ -298,9 +316,16 @@ export function InstallmentsScreen({
                 <X className="h-4 w-4" />
               </button>
             </div>
+            <p className="rounded-xl bg-[#FFFBEB] p-2.5 text-[11px] font-bold text-[#92400E]">
+              جدولة القسط تاريخ استحقاق فقط ولا تؤثر في الكشف أو الرصيد حتى يُسدد فعلاً. يجب ربط كل قسط بفاتورة آجلة معتمدة.
+            </p>
             <select
               value={custId}
-              onChange={(e) => setCustId(e.target.value)}
+              onChange={(e) => {
+                setCustId(e.target.value);
+                setInvoiceId('');
+                setAmount('');
+              }}
               className="min-h-[42px] w-full rounded-xl border border-[#BFDBFE] bg-white px-3 text-sm font-bold outline-none"
             >
               {customers.map((c) => (
@@ -309,19 +334,48 @@ export function InstallmentsScreen({
                 </option>
               ))}
             </select>
+            <select
+              required
+              value={invoiceId}
+              onChange={(e) => {
+                setInvoiceId(e.target.value);
+                const found = openCreditInvoices.find((i) => i.id === e.target.value);
+                if (found) {
+                  setCurrency(found.currency);
+                  setAmount(String(Math.max(0, found.amount - found.paidAmount)));
+                }
+              }}
+              className="min-h-[42px] w-full rounded-xl border border-[#BFDBFE] bg-white px-3 text-xs font-bold outline-none"
+            >
+              <option value="">— اختر الفاتورة الآجلة (إلزامي) —</option>
+              {openCreditInvoices.map((inv) => (
+                <option key={inv.id} value={inv.id}>
+                  فاتورة #{inv.invoiceNumber} — متبقي{' '}
+                  {formatAmount(inv.amount - inv.paidAmount, inv.currency)}
+                </option>
+              ))}
+            </select>
+            {openCreditInvoices.length === 0 && (
+              <p className="text-[11px] font-bold text-[#B91C1C]">
+                لا توجد فواتير آجلة معتمدة مفتوحة لهذا الزبون.
+              </p>
+            )}
             <div className="grid grid-cols-2 gap-2.5">
               <input
                 type="number"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
                 dir="ltr"
+                required
+                min={1}
                 placeholder="مبلغ القسط"
                 className="min-h-[42px] rounded-xl border border-[#BFDBFE] px-3 font-mono text-sm font-bold outline-none"
               />
               <select
                 value={currency}
+                disabled={Boolean(invoiceId)}
                 onChange={(e) => setCurrency(e.target.value as Currency)}
-                className="min-h-[42px] rounded-xl border border-[#BFDBFE] bg-white px-3 text-xs font-bold outline-none"
+                className="min-h-[42px] rounded-xl border border-[#BFDBFE] bg-white px-3 text-xs font-bold outline-none disabled:bg-slate-100"
               >
                 {CURRENCIES.map((c) => (
                   <option key={c.code} value={c.code}>
@@ -345,9 +399,10 @@ export function InstallmentsScreen({
             />
             <button
               type="submit"
-              className="min-h-[46px] w-full rounded-2xl bg-[#0D47A1] text-sm font-extrabold text-white"
+              disabled={!invoiceId || Number(amount) <= 0}
+              className="min-h-[46px] w-full rounded-2xl bg-[#0D47A1] text-sm font-extrabold text-white disabled:opacity-50"
             >
-              حفظ القسط
+              حفظ موعد القسط
             </button>
           </form>
         </div>

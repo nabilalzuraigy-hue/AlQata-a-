@@ -55,7 +55,12 @@ import {
   StatementLog,
   UserRole,
 } from './types';
-import { generateNextVoucherNumber, todayIsoDate, uid } from './utils/format';
+import {
+  generateNextInvoiceNumber,
+  generateNextVoucherNumber,
+  todayIsoDate,
+  uid,
+} from './utils/format';
 import {
   computeEngineerNotifications,
   computeSultanNotifications,
@@ -466,7 +471,9 @@ export default function App() {
 
       if (
         target.invoiceId &&
-        (target.entryType === 'credit_remaining' || target.entryType === 'cash_sale')
+        (target.entryType === 'invoice_debit' ||
+          target.entryType === 'credit_remaining' ||
+          target.entryType === 'cash_sale')
       ) {
         const inv = prev.invoices.find((i) => i.id === target.invoiceId);
         const restoredItems = inv
@@ -534,17 +541,62 @@ export default function App() {
   }) => {
     if (params.amount <= 0) return;
     setState((prev) => {
-      const voucherNumber = generateNextVoucherNumber(
-        prev.receiptVouchers.map((v) => v.voucherNumber),
-      );
       const targetInv = params.invoiceId
         ? prev.invoices.find((i) => i.id === params.invoiceId)
         : undefined;
-      const appliedCurrency: Currency = targetInv ? targetInv.currency : params.currency;
-      const amountToApply = targetInv
-        ? Math.min(params.amount, Math.max(0, targetInv.amount - targetInv.paidAmount))
-        : params.amount;
+      if (!targetInv) return prev; // Enforce strict invoice linkage for every payment
+
+      let workingItems = prev.items;
+      let workingInvoices = prev.invoices;
+      const addedEntries: LedgerEntry[] = [];
+      const nowIso = new Date().toISOString();
+
+      // Recording a payment on a draft invoice auto-approves, deducts stock, posts full invoice debit, and locks it
+      if (targetInv.docStatus === 'draft') {
+        const { updatedItems, nextMap } = applyStockDeltaForInvoice(
+          workingItems,
+          targetInv.stockDeductedMap ?? {},
+          targetInv.items,
+        );
+        workingItems = updatedItems;
+        const approvedInv: Invoice = {
+          ...targetInv,
+          docStatus: 'approved',
+          approvedAt: nowIso,
+          stockDeductedMap: nextMap,
+        };
+        workingInvoices = workingInvoices.map((i) =>
+          i.id === targetInv.id ? approvedInv : i,
+        );
+        addedEntries.push({
+          id: uid('led'),
+          customerId: approvedInv.customerId,
+          invoiceId: approvedInv.id,
+          entryType: 'invoice_debit',
+          date: approvedInv.date,
+          description: `فاتورة مبيعات رقم #${approvedInv.invoiceNumber}${
+            approvedInv.status === 'incomplete_items' ? ' (يدوية ناقصة الأصناف)' : ''
+          }`,
+          currency: approvedInv.currency,
+          debit: approvedInv.amount,
+          credit: 0,
+          createdAt: nowIso,
+        });
+      }
+
+      const appliedCurrency: Currency = targetInv.currency;
+      const alreadyPaid = prev.receiptVouchers
+        .filter((v) => v.invoiceId === targetInv.id)
+        .reduce((s, v) => s + v.amount, 0);
+      const amountToApply = Math.min(
+        params.amount,
+        Math.max(0, targetInv.amount - alreadyPaid),
+      );
       if (amountToApply <= 0) return prev;
+
+      const voucherNumber = generateNextVoucherNumber(
+        prev.receiptVouchers.map((v) => v.voucherNumber),
+      );
 
       const isCrossCurrency =
         Boolean(params.originalCurrency) &&
@@ -552,11 +604,12 @@ export default function App() {
         Boolean(params.originalAmount && params.originalAmount > 0) &&
         Boolean(params.exchangeRate && params.exchangeRate > 0);
 
+      const voucherCreatedAt = new Date(Date.now() + 1000).toISOString();
       const voucher: ReceiptVoucher = {
         id: uid('rv'),
         voucherNumber,
-        customerId: params.customerId,
-        invoiceId: targetInv?.id,
+        customerId: targetInv.customerId,
+        invoiceId: targetInv.id,
         date: params.date || todayIsoDate(),
         amount: Math.round(amountToApply * 100) / 100,
         currency: appliedCurrency,
@@ -568,7 +621,7 @@ export default function App() {
             }
           : {}),
         notes: params.notes,
-        createdAt: new Date().toISOString(),
+        createdAt: voucherCreatedAt,
       };
 
       const curShort = (c: Currency) =>
@@ -583,8 +636,8 @@ export default function App() {
         : '';
 
       const nextVouchers = [...prev.receiptVouchers, voucher];
-      const nextInvoices = recomputeInvoicesFromVouchers(prev.invoices, nextVouchers);
-      const newLedger: LedgerEntry = {
+      const nextInvoices = recomputeInvoicesFromVouchers(workingInvoices, nextVouchers);
+      addedEntries.push({
         id: uid('led'),
         customerId: voucher.customerId,
         invoiceId: voucher.invoiceId,
@@ -594,7 +647,7 @@ export default function App() {
         date: voucher.date,
         description: `سند قبض رقم ${voucher.voucherNumber}${
           voucher.notes ? ` (${voucher.notes})` : ''
-        }${targetInv ? ` - فاتورة #${targetInv.invoiceNumber}` : ''}${crossDesc}`,
+        } - فاتورة #${targetInv.invoiceNumber}${crossDesc}`,
         currency: voucher.currency,
         ...(isCrossCurrency
           ? {
@@ -606,13 +659,14 @@ export default function App() {
         debit: 0,
         credit: voucher.amount,
         createdAt: voucher.createdAt,
-      };
+      });
 
       return {
         ...prev,
+        items: workingItems,
         receiptVouchers: nextVouchers,
         invoices: nextInvoices,
-        ledgerEntries: [...prev.ledgerEntries, newLedger],
+        ledgerEntries: [...prev.ledgerEntries, ...addedEntries],
       };
     });
   };
@@ -640,9 +694,47 @@ export default function App() {
     setState((prev) => {
       const target = prev.installments.find((i) => i.id === instId);
       if (!target || target.status === 'paid') return prev;
+      const targetInv = target.invoiceId
+        ? prev.invoices.find((i) => i.id === target.invoiceId)
+        : undefined;
+
+      let workingItems = prev.items;
+      let workingInvoices = prev.invoices;
+      const addedEntries: LedgerEntry[] = [];
+      const nowIso = new Date().toISOString();
+
+      if (targetInv && targetInv.docStatus === 'draft') {
+        const { updatedItems, nextMap } = applyStockDeltaForInvoice(
+          workingItems,
+          targetInv.stockDeductedMap ?? {},
+          targetInv.items,
+        );
+        workingItems = updatedItems;
+        workingInvoices = workingInvoices.map((i) =>
+          i.id === targetInv.id
+            ? { ...i, docStatus: 'approved', approvedAt: nowIso, stockDeductedMap: nextMap }
+            : i,
+        );
+        addedEntries.push({
+          id: uid('led'),
+          customerId: targetInv.customerId,
+          invoiceId: targetInv.id,
+          entryType: 'invoice_debit',
+          date: targetInv.date,
+          description: `فاتورة مبيعات رقم #${targetInv.invoiceNumber}${
+            targetInv.status === 'incomplete_items' ? ' (يدوية ناقصة الأصناف)' : ''
+          }`,
+          currency: targetInv.currency,
+          debit: targetInv.amount,
+          credit: 0,
+          createdAt: nowIso,
+        });
+      }
+
       const voucherNumber = generateNextVoucherNumber(
         prev.receiptVouchers.map((v) => v.voucherNumber),
       );
+      const voucherCreatedAt = new Date(Date.now() + 1000).toISOString();
       const voucher: ReceiptVoucher = {
         id: uid('rv'),
         voucherNumber,
@@ -652,11 +744,11 @@ export default function App() {
         amount: target.amount,
         currency: target.currency,
         notes: `تحصيل قسط (${target.notes || target.dueDate})`,
-        createdAt: new Date().toISOString(),
+        createdAt: voucherCreatedAt,
       };
       const nextVouchers = [...prev.receiptVouchers, voucher];
-      const nextInvoices = recomputeInvoicesFromVouchers(prev.invoices, nextVouchers);
-      const newLedger: LedgerEntry = {
+      const nextInvoices = recomputeInvoicesFromVouchers(workingInvoices, nextVouchers);
+      addedEntries.push({
         id: uid('led'),
         customerId: target.customerId,
         invoiceId: target.invoiceId,
@@ -664,44 +756,136 @@ export default function App() {
         voucherNumber,
         entryType: 'receipt_voucher',
         date: voucher.date,
-        description: `سند قبض #${voucherNumber} — تحصيل قسط (${target.notes || target.dueDate})`,
+        description: `سند قبض رقم ${voucherNumber} - تحصيل قسط (${
+          target.notes || target.dueDate
+        })${targetInv ? ` - فاتورة #${targetInv.invoiceNumber}` : ''}`,
         currency: target.currency,
         debit: 0,
         credit: target.amount,
         createdAt: voucher.createdAt,
-      };
+      });
       return {
         ...prev,
+        items: workingItems,
         installments: prev.installments.map((i) =>
           i.id === instId ? { ...i, status: 'paid', paidAt: todayIsoDate() } : i,
         ),
         receiptVouchers: nextVouchers,
         invoices: nextInvoices,
-        ledgerEntries: [...prev.ledgerEntries, newLedger],
+        ledgerEntries: [...prev.ledgerEntries, ...addedEntries],
       };
     });
   };
 
   /**
-   * Strict Invoice Accounting Rule:
-   * - Full cash sale -> single row: debit = amount AND credit = amount (net 0, never in Debts).
-   * - Credit / partial payment invoice -> single row: debit = remaining (amount - initialPaidAmount), credit = 0.
+   * Strict Movement-Based Accounting Rule:
+   * - Draft invoice (`asDraft = true`): editable items & amount; NO stock deduction, NO ledger entry, NO voucher.
+   * - Approved invoice (`asDraft = false`): deducts stock once, posts ONE full-value DEBIT entry (`invoice_debit`),
+   *   and if cash or initial down payment > 0, creates an independent numbered ReceiptVoucher CREDIT entry.
+   * - Installment due date is a pure reminder and NEVER writes a ledger movement until actually paid.
    */
-  const saveNewInvoice = (invoice: Invoice, createInstallmentDueDate?: string) => {
+  const saveNewInvoice = (
+    invoice: Invoice,
+    createInstallmentDueDate?: string,
+    asDraft = false,
+  ) => {
     setState((prev) => {
+      const nextNumber =
+        invoice.invoiceNumber?.trim() ||
+        generateNextInvoiceNumber(prev.invoices.map((i) => i.invoiceNumber));
+      const isCash = invoice.paymentType === 'cash';
+      const nowIso = new Date().toISOString();
+
+      if (asDraft) {
+        const draftInvoice: Invoice = {
+          ...invoice,
+          invoiceNumber: nextNumber,
+          docStatus: 'draft',
+          paidAmount: 0,
+          initialPaidAmount: 0,
+          stockDeductedMap: {},
+          guarantee: invoice.guarantee
+            ? { ...invoice.guarantee, active: false }
+            : undefined,
+        };
+        return {
+          ...prev,
+          invoices: [draftInvoice, ...prev.invoices],
+        };
+      }
+
       const { updatedItems, nextMap } = applyStockDeltaForInvoice(
         prev.items,
         {},
         invoice.items,
       );
-      const isCash = invoice.paymentType === 'cash';
       const initialPaid = isCash
         ? invoice.amount
         : Math.max(0, Math.min(invoice.amount, invoice.paidAmount));
       const remaining = Math.max(0, invoice.amount - initialPaid);
 
+      const newVouchers: ReceiptVoucher[] = [...prev.receiptVouchers];
+      const newLedgerEntries: LedgerEntry[] = [
+        {
+          id: uid('led'),
+          customerId: invoice.customerId,
+          invoiceId: invoice.id,
+          entryType: 'invoice_debit',
+          date: invoice.date,
+          description: `فاتورة مبيعات رقم #${nextNumber}${
+            invoice.status === 'incomplete_items' ? ' (يدوية ناقصة الأصناف)' : ''
+          }`,
+          currency: invoice.currency,
+          debit: invoice.amount,
+          credit: 0,
+          createdAt: nowIso,
+        },
+      ];
+
+      if (initialPaid > 0) {
+        const voucherNumber = generateNextVoucherNumber(
+          newVouchers.map((v) => v.voucherNumber),
+        );
+        const voucherCreatedAt = new Date(Date.now() + 1000).toISOString();
+        const voucher: ReceiptVoucher = {
+          id: uid('rv'),
+          voucherNumber,
+          customerId: invoice.customerId,
+          invoiceId: invoice.id,
+          date: invoice.date,
+          amount: Math.round(initialPaid * 100) / 100,
+          currency: invoice.currency,
+          notes: isCash
+            ? `سداد فاتورة نقدية #${nextNumber}`
+            : `دفعة مقدمة لفاتورة #${nextNumber}`,
+          createdAt: voucherCreatedAt,
+        };
+        newVouchers.push(voucher);
+        newLedgerEntries.push({
+          id: uid('led'),
+          customerId: invoice.customerId,
+          invoiceId: invoice.id,
+          voucherId: voucher.id,
+          voucherNumber,
+          entryType: 'receipt_voucher',
+          date: invoice.date,
+          description: `سند قبض رقم ${voucherNumber} - ${
+            isCash
+              ? `سداد فاتورة نقدية #${nextNumber}`
+              : `دفعة مقدمة لفاتورة #${nextNumber}`
+          }`,
+          currency: invoice.currency,
+          debit: 0,
+          credit: voucher.amount,
+          createdAt: voucherCreatedAt,
+        });
+      }
+
       const savedInvoice: Invoice = {
         ...invoice,
+        invoiceNumber: nextNumber,
+        docStatus: 'approved',
+        approvedAt: nowIso,
         initialPaidAmount: initialPaid,
         paidAmount: initialPaid,
         stockDeductedMap: nextMap,
@@ -709,34 +893,6 @@ export default function App() {
           ? { ...invoice.guarantee, active: !isCash && remaining > 0 }
           : undefined,
       };
-
-      const newLedger: LedgerEntry = isCash
-        ? {
-            id: uid('led'),
-            customerId: invoice.customerId,
-            invoiceId: invoice.id,
-            entryType: 'cash_sale',
-            date: invoice.date,
-            description: `فاتورة نقدية مسددة #${invoice.invoiceNumber}`,
-            currency: invoice.currency,
-            debit: invoice.amount,
-            credit: invoice.amount,
-            createdAt: new Date().toISOString(),
-          }
-        : {
-            id: uid('led'),
-            customerId: invoice.customerId,
-            invoiceId: invoice.id,
-            entryType: 'credit_remaining',
-            date: invoice.date,
-            description: `فاتورة آجل #${invoice.invoiceNumber} (المتبقي الآجل)${
-              invoice.status === 'incomplete_items' ? ' - ناقص الأصناف' : ''
-            }`,
-            currency: invoice.currency,
-            debit: remaining,
-            credit: 0,
-            createdAt: new Date().toISOString(),
-          };
 
       const newInstallment: Installment | null =
         createInstallmentDueDate && !isCash && remaining > 0
@@ -748,18 +904,64 @@ export default function App() {
               currency: invoice.currency,
               dueDate: createInstallmentDueDate,
               status: 'remaining',
-              notes: `قسط فاتورة #${invoice.invoiceNumber}`,
+              notes: `قسط فاتورة #${nextNumber}`,
             }
           : null;
 
       return {
         ...prev,
         items: updatedItems,
-        invoices: [savedInvoice, ...prev.invoices],
-        ledgerEntries: [...prev.ledgerEntries, newLedger],
+        invoices: recomputeInvoicesFromVouchers(
+          [savedInvoice, ...prev.invoices],
+          newVouchers,
+        ),
+        receiptVouchers: newVouchers,
+        ledgerEntries: [...prev.ledgerEntries, ...newLedgerEntries],
         installments: newInstallment
           ? [...prev.installments, newInstallment]
           : prev.installments,
+      };
+    });
+  };
+
+  const approveInvoice = (invoiceId: string) => {
+    setState((prev) => {
+      const target = prev.invoices.find((i) => i.id === invoiceId);
+      if (!target || target.docStatus !== 'draft') return prev;
+      const nowIso = new Date().toISOString();
+      const { updatedItems, nextMap } = applyStockDeltaForInvoice(
+        prev.items,
+        target.stockDeductedMap ?? {},
+        target.items,
+      );
+      const approvedInv: Invoice = {
+        ...target,
+        docStatus: 'approved',
+        approvedAt: nowIso,
+        stockDeductedMap: nextMap,
+        guarantee: target.guarantee
+          ? { ...target.guarantee, active: target.paymentType === 'credit' && target.amount > 0 }
+          : undefined,
+      };
+      const debitEntry: LedgerEntry = {
+        id: uid('led'),
+        customerId: approvedInv.customerId,
+        invoiceId: approvedInv.id,
+        entryType: 'invoice_debit',
+        date: approvedInv.date,
+        description: `فاتورة مبيعات رقم #${approvedInv.invoiceNumber}${
+          approvedInv.status === 'incomplete_items' ? ' (يدوية ناقصة الأصناف)' : ''
+        }`,
+        currency: approvedInv.currency,
+        debit: approvedInv.amount,
+        credit: 0,
+        createdAt: nowIso,
+      };
+      return {
+        ...prev,
+        items: updatedItems,
+        invoices: prev.invoices.map((i) => (i.id === invoiceId ? approvedInv : i)),
+        ledgerEntries: [...prev.ledgerEntries, debitEntry],
       };
     });
   };
@@ -768,6 +970,33 @@ export default function App() {
     setState((prev) => {
       const existing = prev.invoices.find((i) => i.id === updatedInvoice.id);
       if (!existing) return prev;
+
+      const hasPayments = prev.receiptVouchers.some((v) => v.invoiceId === existing.id);
+      const isDraft = existing.docStatus === 'draft' && !hasPayments;
+
+      if (isDraft) {
+        return {
+          ...prev,
+          invoices: prev.invoices.map((i) =>
+            i.id === existing.id
+              ? {
+                  ...existing,
+                  items: updatedInvoice.items,
+                  amount: updatedInvoice.amount,
+                  notes: updatedInvoice.notes,
+                  status: updatedInvoice.items.length > 0 ? 'complete' : 'incomplete_items',
+                  docStatus: 'draft',
+                }
+              : i,
+          ),
+        };
+      }
+
+      // Approved / locked invoice: strictly only incomplete manual invoices can complete items WITHOUT changing amount!
+      if (existing.status !== 'incomplete_items') {
+        return prev;
+      }
+
       const { updatedItems, nextMap } = applyStockDeltaForInvoice(
         prev.items,
         existing.stockDeductedMap ?? {},
@@ -777,10 +1006,55 @@ export default function App() {
         ...prev,
         items: updatedItems,
         invoices: prev.invoices.map((i) =>
-          i.id === updatedInvoice.id
-            ? { ...updatedInvoice, stockDeductedMap: nextMap }
+          i.id === existing.id
+            ? {
+                ...existing,
+                items: updatedInvoice.items,
+                status: updatedInvoice.items.length > 0 ? 'complete' : 'incomplete_items',
+                stockDeductedMap: nextMap,
+                // Strictly preserve locked fields:
+                amount: existing.amount,
+                paymentType: existing.paymentType,
+                currency: existing.currency,
+                date: existing.date,
+                docStatus: 'approved',
+              }
             : i,
         ),
+      };
+    });
+  };
+
+  const addInvoiceAdjustmentOrReturn = (params: {
+    invoiceId: string;
+    kind: 'return' | 'adjustment';
+    side: 'credit' | 'debit';
+    amount: number;
+    date: string;
+    reason: string;
+  }) => {
+    if (params.amount <= 0) return;
+    setState((prev) => {
+      const inv = prev.invoices.find((i) => i.id === params.invoiceId);
+      if (!inv || inv.docStatus === 'draft') return prev;
+      const label = params.kind === 'return' ? 'مرتجع' : 'تسوية';
+      const entry: LedgerEntry = {
+        id: uid('led'),
+        customerId: inv.customerId,
+        invoiceId: inv.id,
+        entryType: params.kind,
+        date: params.date || todayIsoDate(),
+        description: `${label} على فاتورة #${inv.invoiceNumber}${
+          params.reason.trim() ? ` - ${params.reason.trim()}` : ''
+        }`,
+        currency: inv.currency,
+        debit: params.side === 'debit' ? params.amount : 0,
+        credit: params.side === 'credit' ? params.amount : 0,
+        createdAt: new Date().toISOString(),
+      };
+      return {
+        ...prev,
+        ledgerEntries: [...prev.ledgerEntries, entry],
       };
     });
   };
@@ -795,6 +1069,33 @@ export default function App() {
       currency: inv.currency,
       date: todayIsoDate(),
       notes: 'دفعة سداد',
+    });
+  };
+
+  const scheduleInstallmentForInvoice = (params: {
+    invoiceId: string;
+    amount: number;
+    dueDate: string;
+    notes: string;
+  }) => {
+    if (params.amount <= 0 || !params.dueDate) return;
+    setState((prev) => {
+      const inv = prev.invoices.find((i) => i.id === params.invoiceId);
+      if (!inv) return prev;
+      const inst: Installment = {
+        id: uid('inst'),
+        customerId: inv.customerId,
+        invoiceId: inv.id,
+        amount: params.amount,
+        currency: inv.currency,
+        dueDate: params.dueDate,
+        status: 'remaining',
+        notes: params.notes.trim() || `قسط فاتورة #${inv.invoiceNumber}`,
+      };
+      return {
+        ...prev,
+        installments: [...prev.installments, inst],
+      };
     });
   };
 
@@ -1287,6 +1588,8 @@ export default function App() {
         <CustomerProfilePage
           customer={activeCustomer}
           invoices={state.invoices}
+          receiptVouchers={state.receiptVouchers}
+          installments={state.installments}
           items={state.items}
           initialFocusInvoiceId={focusInvoiceId}
           onBack={() => setRoute('customers')}
@@ -1299,7 +1602,11 @@ export default function App() {
             setRoute('ledger');
           }}
           onUpdateInvoiceWithItems={updateInvoiceWithItems}
+          onApproveInvoice={approveInvoice}
           onRecordPayment={recordInvoicePayment}
+          onScheduleInstallment={scheduleInstallmentForInvoice}
+          onMarkInstallmentPaid={markInstallmentPaid}
+          onAddAdjustmentOrReturn={addInvoiceAdjustmentOrReturn}
           onUpdateGuarantee={updateInvoiceGuarantee}
           onCancelInvoice={cancelInvoice}
         />
@@ -1338,6 +1645,7 @@ export default function App() {
       {route === 'installments' && (
         <InstallmentsScreen
           customers={state.customers}
+          invoices={state.invoices}
           installments={state.installments}
           onBack={() => setRoute('home')}
           onSaveInstallment={upsertInstallment}
@@ -1389,6 +1697,7 @@ export default function App() {
         open={manualInvoiceOpen}
         customers={state.customers}
         items={state.items}
+        existingInvoiceNumbers={state.invoices.map((i) => i.invoiceNumber)}
         initialCustomerId={manualInvoiceCustomerId}
         onClose={() => setManualInvoiceOpen(false)}
         onSaveCustomerInline={upsertCustomer}

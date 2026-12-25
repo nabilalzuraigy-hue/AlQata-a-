@@ -101,28 +101,20 @@ export function recomputeInvoicesFromVouchers(
   receiptVouchers: ReceiptVoucher[],
 ): Invoice[] {
   return invoices.map((inv) => {
-    if (inv.paymentType === 'cash') {
-      return {
-        ...inv,
-        initialPaidAmount: inv.amount,
-        paidAmount: inv.amount,
-        guarantee: inv.guarantee ? { ...inv.guarantee, active: false } : undefined,
-      };
-    }
-    const baseInitial =
-      typeof inv.initialPaidAmount === 'number'
-        ? Math.max(0, Math.min(inv.amount, inv.initialPaidAmount))
-        : 0;
     const voucherSum = receiptVouchers
       .filter((v) => v.invoiceId === inv.id && v.currency === inv.currency)
       .reduce((sum, v) => sum + v.amount, 0);
-    const totalPaid = Math.min(inv.amount, baseInitial + voucherSum);
+    const totalPaid = Math.min(inv.amount, Math.round(voucherSum * 100) / 100);
+    const remaining = Math.max(0, inv.amount - totalPaid);
+    // Any invoice that has received a payment is automatically locked/approved
+    const effectiveDocStatus: 'draft' | 'approved' =
+      totalPaid > 0.009 || inv.docStatus !== 'draft' ? 'approved' : 'draft';
     return {
       ...inv,
-      initialPaidAmount: baseInitial,
+      docStatus: effectiveDocStatus,
       paidAmount: totalPaid,
       guarantee: inv.guarantee
-        ? { ...inv.guarantee, active: totalPaid < inv.amount }
+        ? { ...inv.guarantee, active: inv.paymentType === 'credit' && remaining > 0.009 }
         : undefined,
     };
   });
@@ -130,11 +122,15 @@ export function recomputeInvoicesFromVouchers(
 
 /**
  * Rich realistic Yemeni commercial & technical demo data.
- * Follows strict accounting reconciliation:
- * - Full cash sale: debit = amount AND credit = amount (net 0, never in Debts).
- * - Partial-payment credit invoice: ONLY remaining balance (amount - initialPaidAmount) recorded as debit.
- * - Subsequent payment: numbered receipt voucher (سند قبض) recorded as credit.
- * - For YER, SAR, USD: sum(debit) - sum(credit) === net === total due in Debts!
+ * Strictly movement-based accounting (كشف الحساب يبنى من الحركات لا من المتبقي):
+ * - Every approved invoice posts ONE full-value DEBIT movement (debit = amount, credit = 0).
+ * - Every actual payment (cash sale / down payment / installment payment) is an independent
+ *   numbered ReceiptVoucher (سند قبض) posted as its own CREDIT movement with its date & amount.
+ * - Remaining balance is ALWAYS calculated from movements, never written as a movement.
+ * - Reconciled per currency:
+ *     YER: Debit 5,050,000 - Credit 2,750,000 = 2,300,000 (=== Debts YER)
+ *     SAR: Debit 24,500    - Credit 16,000    = 8,500     (=== Debts SAR)
+ *     USD: Debit 6,400     - Credit 4,200     = 2,200     (=== Debts USD)
  */
 export function createYemeniDemoState(): AppState {
   const today = todayIsoDate();
@@ -301,19 +297,20 @@ export function createYemeniDemoState(): AppState {
     },
   ];
 
-  const invoices: Invoice[] = [
+  const rawInvoices: Invoice[] = [
     {
       id: 'inv-ye-1',
       invoiceNumber: 'INV-2041',
       customerId: 'cust-ye-1',
       date: sixteenDaysAgo,
       amount: 1250000,
-      initialPaidAmount: 1250000,
       paidAmount: 1250000,
       currency: 'YER',
       paymentType: 'cash',
       source: 'instant',
       status: 'complete',
+      docStatus: 'approved',
+      approvedAt: new Date(Date.now() - 16 * 86400000).toISOString(),
       items: [
         {
           id: 'il-1',
@@ -344,12 +341,13 @@ export function createYemeniDemoState(): AppState {
       customerId: 'cust-ye-1',
       date: sixteenDaysAgo,
       amount: 1800000,
-      initialPaidAmount: 600000,
       paidAmount: 600000,
       currency: 'YER',
       paymentType: 'credit',
       source: 'instant',
       status: 'complete',
+      docStatus: 'approved',
+      approvedAt: new Date(Date.now() - 16 * 86400000).toISOString(),
       items: [
         {
           id: 'il-3',
@@ -370,7 +368,7 @@ export function createYemeniDemoState(): AppState {
         ],
         active: true,
       },
-      notes: 'دفعة أولى 600,000 ر.ي — المتبقي الآجل 1,200,000 ر.ي',
+      notes: 'بطاريات ليثيوم — دفعة أولى مسددة بسند قبض مستقل',
       createdAt: new Date(Date.now() - 16 * 86400000).toISOString(),
     },
     {
@@ -379,12 +377,13 @@ export function createYemeniDemoState(): AppState {
       customerId: 'cust-ye-1',
       date: twoDaysAgo,
       amount: 2000000,
-      initialPaidAmount: 900000,
       paidAmount: 900000,
       currency: 'YER',
       paymentType: 'credit',
       source: 'manual_upload',
       status: 'incomplete_items',
+      docStatus: 'approved',
+      approvedAt: new Date(Date.now() - 2 * 86400000).toISOString(),
       items: [],
       stockDeductedMap: {},
       guarantee: {
@@ -392,7 +391,7 @@ export function createYemeniDemoState(): AppState {
         guarantors: [{ id: 'g-3', name: 'ناصر أحمد العولقي', phone: '771654321' }],
         active: true,
       },
-      notes: 'فاتورة يدوية آجلة — دفعة أولى 900,000 ر.ي والمتبقي 1,100,000 ر.ي',
+      notes: 'فاتورة يدوية آجلة — ناقصة الأصناف وتُكمل لاحقاً دون تغيير المبلغ',
       createdAt: new Date(Date.now() - 2 * 86400000).toISOString(),
     },
     {
@@ -401,12 +400,13 @@ export function createYemeniDemoState(): AppState {
       customerId: 'cust-ye-2',
       date: threeDaysAgo,
       amount: 14500,
-      initialPaidAmount: 6000,
       paidAmount: 6000,
       currency: 'SAR',
       paymentType: 'credit',
       source: 'manual_upload',
       status: 'incomplete_items',
+      docStatus: 'approved',
+      approvedAt: new Date(Date.now() - 3 * 86400000).toISOString(),
       items: [],
       stockDeductedMap: {},
       guarantee: {
@@ -414,7 +414,7 @@ export function createYemeniDemoState(): AppState {
         guarantors: [{ id: 'g-4', name: 'عبدالرحمن القاضي', phone: '775223344' }],
         active: true,
       },
-      notes: 'فاتورة يدوية آجلة — دفعة أولى 6,000 ر.س والمتبقي 8,500 ر.س',
+      notes: 'فاتورة يدوية آجلة — مشروع تعز',
       createdAt: new Date(Date.now() - 3 * 86400000).toISOString(),
     },
     {
@@ -423,15 +423,16 @@ export function createYemeniDemoState(): AppState {
       customerId: 'cust-ye-3',
       date: twoDaysAgo,
       amount: 10000,
-      initialPaidAmount: 5000,
       paidAmount: 10000,
       currency: 'SAR',
       paymentType: 'credit',
       source: 'instant',
       status: 'complete',
+      docStatus: 'approved',
+      approvedAt: new Date(Date.now() - 2 * 86400000).toISOString(),
       items: [],
       stockDeductedMap: {},
-      notes: 'مسددة بالكامل بسند قبض #RV-1001',
+      notes: 'مسددة بالكامل على دفعتين بسندات قبض مستقلة',
       createdAt: new Date(Date.now() - 2 * 86400000).toISOString(),
     },
     {
@@ -440,12 +441,13 @@ export function createYemeniDemoState(): AppState {
       customerId: 'cust-ye-4',
       date: threeDaysAgo,
       amount: 6400,
-      initialPaidAmount: 3200,
       paidAmount: 4200,
       currency: 'USD',
       paymentType: 'credit',
       source: 'instant',
       status: 'complete',
+      docStatus: 'approved',
+      approvedAt: new Date(Date.now() - 3 * 86400000).toISOString(),
       items: [
         {
           id: 'il-6',
@@ -458,112 +460,249 @@ export function createYemeniDemoState(): AppState {
         },
       ],
       stockDeductedMap: { 'item-ye-8': 1 },
-      notes: 'توريد منظومة أون جريد 10kW — المتبقي بعد سند قبض RV-1002 هو 2,200$',
+      notes: 'توريد منظومة أون جريد 10kW',
       createdAt: new Date(Date.now() - 3 * 86400000).toISOString(),
     },
   ];
 
+  // Every actual payment is its own numbered ReceiptVoucher (دائن مستقل)
   const receiptVouchers: ReceiptVoucher[] = [
     {
       id: 'rv-ye-1',
       voucherNumber: 'RV-1001',
+      customerId: 'cust-ye-1',
+      invoiceId: 'inv-ye-1',
+      date: sixteenDaysAgo,
+      amount: 1250000,
+      currency: 'YER',
+      notes: 'سداد فاتورة نقدية #INV-2041',
+      createdAt: new Date(Date.now() - 16 * 86400000 + 60000).toISOString(),
+    },
+    {
+      id: 'rv-ye-2',
+      voucherNumber: 'RV-1002',
+      customerId: 'cust-ye-1',
+      invoiceId: 'inv-ye-2',
+      date: sixteenDaysAgo,
+      amount: 600000,
+      currency: 'YER',
+      notes: 'دفعة مقدمة لفاتورة #INV-2056',
+      createdAt: new Date(Date.now() - 16 * 86400000 + 180000).toISOString(),
+    },
+    {
+      id: 'rv-ye-3',
+      voucherNumber: 'RV-1003',
+      customerId: 'cust-ye-1',
+      invoiceId: 'inv-ye-3',
+      date: twoDaysAgo,
+      amount: 900000,
+      currency: 'YER',
+      notes: 'دفعة مقدمة لفاتورة #INV-2084',
+      createdAt: new Date(Date.now() - 2 * 86400000 + 120000).toISOString(),
+    },
+    {
+      id: 'rv-ye-4',
+      voucherNumber: 'RV-1004',
+      customerId: 'cust-ye-2',
+      invoiceId: 'inv-ye-4',
+      date: threeDaysAgo,
+      amount: 6000,
+      currency: 'SAR',
+      notes: 'دفعة مقدمة لفاتورة #INV-2090',
+      createdAt: new Date(Date.now() - 3 * 86400000 + 120000).toISOString(),
+    },
+    {
+      id: 'rv-ye-5',
+      voucherNumber: 'RV-1005',
+      customerId: 'cust-ye-3',
+      invoiceId: 'inv-ye-5',
+      date: twoDaysAgo,
+      amount: 5000,
+      currency: 'SAR',
+      notes: 'دفعة أولى لفاتورة #INV-2091',
+      createdAt: new Date(Date.now() - 2 * 86400000 + 120000).toISOString(),
+    },
+    {
+      id: 'rv-ye-6',
+      voucherNumber: 'RV-1006',
       customerId: 'cust-ye-3',
       invoiceId: 'inv-ye-5',
       date: today,
       amount: 5000,
       currency: 'SAR',
-      notes: 'تحويل وارد - سداد كامل المتبقي من فاتورة #INV-2091',
+      notes: 'تحويل وارد - سداد المتبقي من فاتورة #INV-2091',
       createdAt: new Date().toISOString(),
     },
     {
-      id: 'rv-ye-2',
-      voucherNumber: 'RV-1002',
+      id: 'rv-ye-7',
+      voucherNumber: 'RV-1007',
+      customerId: 'cust-ye-4',
+      invoiceId: 'inv-ye-6',
+      date: threeDaysAgo,
+      amount: 3200,
+      currency: 'USD',
+      notes: 'دفعة أولى لفاتورة #INV-2092',
+      createdAt: new Date(Date.now() - 3 * 86400000 + 120000).toISOString(),
+    },
+    {
+      id: 'rv-ye-8',
+      voucherNumber: 'RV-1008',
       customerId: 'cust-ye-4',
       invoiceId: 'inv-ye-6',
       date: twoDaysAgo,
       amount: 1000,
       currency: 'USD',
       notes: 'دفعة سداد جزئية لفاتورة #INV-2092',
-      createdAt: new Date(Date.now() - 2 * 86400000).toISOString(),
+      createdAt: new Date(Date.now() - 2 * 86400000 + 120000).toISOString(),
     },
   ];
 
-  // Exact reconciled ledger entries:
-  // YER: Debit 3,550,000 - Credit 1,250,000 = 2,300,000 (=== Debts YER: 1,200,000 + 1,100,000)
-  // SAR: Debit 13,500 - Credit 5,000 = 8,500 (=== Debts SAR: 8,500)
-  // USD: Debit 3,200 - Credit 1,000 = 2,200 (=== Debts USD: 2,200)
+  const invoices = recomputeInvoicesFromVouchers(rawInvoices, receiptVouchers);
+
+  // Strict Movement-Based Ledger:
+  // Full invoice amount = DEBIT movement; every payment voucher = separate CREDIT movement.
   const ledgerEntries: LedgerEntry[] = [
     // YER
     {
       id: 'led-ye-1',
       customerId: 'cust-ye-1',
       invoiceId: 'inv-ye-1',
-      entryType: 'cash_sale',
+      entryType: 'invoice_debit',
       date: sixteenDaysAgo,
-      description: 'فاتورة نقدية مسددة #INV-2041 (نظام 5 كيلو)',
+      description: 'فاتورة مبيعات رقم #INV-2041 (نظام 5 كيلو)',
       currency: 'YER',
       debit: 1250000,
-      credit: 1250000,
+      credit: 0,
       createdAt: new Date(Date.now() - 16 * 86400000).toISOString(),
     },
     {
       id: 'led-ye-2',
       customerId: 'cust-ye-1',
-      invoiceId: 'inv-ye-2',
-      entryType: 'credit_remaining',
+      invoiceId: 'inv-ye-1',
+      voucherId: 'rv-ye-1',
+      voucherNumber: 'RV-1001',
+      entryType: 'receipt_voucher',
       date: sixteenDaysAgo,
-      description: 'فاتورة آجل #INV-2056 (المتبقي الآجل)',
+      description: 'سند قبض رقم RV-1001 - سداد فاتورة نقدية #INV-2041',
       currency: 'YER',
-      debit: 1200000,
-      credit: 0,
-      createdAt: new Date(Date.now() - 15 * 86400000).toISOString(),
+      debit: 0,
+      credit: 1250000,
+      createdAt: new Date(Date.now() - 16 * 86400000 + 60000).toISOString(),
     },
     {
       id: 'led-ye-3',
       customerId: 'cust-ye-1',
-      invoiceId: 'inv-ye-3',
-      entryType: 'credit_remaining',
-      date: twoDaysAgo,
-      description: 'فاتورة آجل #INV-2084 (المتبقي الآجل - ناقص الأصناف)',
+      invoiceId: 'inv-ye-2',
+      entryType: 'invoice_debit',
+      date: sixteenDaysAgo,
+      description: 'فاتورة مبيعات رقم #INV-2056 (بطاريات ليثيوم)',
       currency: 'YER',
-      debit: 1100000,
+      debit: 1800000,
       credit: 0,
-      createdAt: new Date(Date.now() - 2 * 86400000).toISOString(),
+      createdAt: new Date(Date.now() - 16 * 86400000 + 120000).toISOString(),
     },
-    // SAR
     {
       id: 'led-ye-4',
-      customerId: 'cust-ye-2',
-      invoiceId: 'inv-ye-4',
-      entryType: 'credit_remaining',
-      date: threeDaysAgo,
-      description: 'فاتورة آجل #INV-2090 (المتبقي الآجل)',
-      currency: 'SAR',
-      debit: 8500,
-      credit: 0,
-      createdAt: new Date(Date.now() - 3 * 86400000).toISOString(),
+      customerId: 'cust-ye-1',
+      invoiceId: 'inv-ye-2',
+      voucherId: 'rv-ye-2',
+      voucherNumber: 'RV-1002',
+      entryType: 'receipt_voucher',
+      date: sixteenDaysAgo,
+      description: 'سند قبض رقم RV-1002 - دفعة مقدمة لفاتورة #INV-2056',
+      currency: 'YER',
+      debit: 0,
+      credit: 600000,
+      createdAt: new Date(Date.now() - 16 * 86400000 + 180000).toISOString(),
     },
     {
       id: 'led-ye-5',
-      customerId: 'cust-ye-3',
-      invoiceId: 'inv-ye-5',
-      entryType: 'credit_remaining',
+      customerId: 'cust-ye-1',
+      invoiceId: 'inv-ye-3',
+      entryType: 'invoice_debit',
       date: twoDaysAgo,
-      description: 'فاتورة آجل #INV-2091 (المتبقي الآجل)',
-      currency: 'SAR',
-      debit: 5000,
+      description: 'فاتورة مبيعات رقم #INV-2084 (يدوية ناقصة الأصناف)',
+      currency: 'YER',
+      debit: 2000000,
       credit: 0,
       createdAt: new Date(Date.now() - 2 * 86400000).toISOString(),
     },
     {
       id: 'led-ye-6',
+      customerId: 'cust-ye-1',
+      invoiceId: 'inv-ye-3',
+      voucherId: 'rv-ye-3',
+      voucherNumber: 'RV-1003',
+      entryType: 'receipt_voucher',
+      date: twoDaysAgo,
+      description: 'سند قبض رقم RV-1003 - دفعة مقدمة لفاتورة #INV-2084',
+      currency: 'YER',
+      debit: 0,
+      credit: 900000,
+      createdAt: new Date(Date.now() - 2 * 86400000 + 120000).toISOString(),
+    },
+    // SAR
+    {
+      id: 'led-ye-7',
+      customerId: 'cust-ye-2',
+      invoiceId: 'inv-ye-4',
+      entryType: 'invoice_debit',
+      date: threeDaysAgo,
+      description: 'فاتورة مبيعات رقم #INV-2090 (مشروع تعز)',
+      currency: 'SAR',
+      debit: 14500,
+      credit: 0,
+      createdAt: new Date(Date.now() - 3 * 86400000).toISOString(),
+    },
+    {
+      id: 'led-ye-8',
+      customerId: 'cust-ye-2',
+      invoiceId: 'inv-ye-4',
+      voucherId: 'rv-ye-4',
+      voucherNumber: 'RV-1004',
+      entryType: 'receipt_voucher',
+      date: threeDaysAgo,
+      description: 'سند قبض رقم RV-1004 - دفعة مقدمة لفاتورة #INV-2090',
+      currency: 'SAR',
+      debit: 0,
+      credit: 6000,
+      createdAt: new Date(Date.now() - 3 * 86400000 + 120000).toISOString(),
+    },
+    {
+      id: 'led-ye-9',
       customerId: 'cust-ye-3',
       invoiceId: 'inv-ye-5',
-      voucherId: 'rv-ye-1',
-      voucherNumber: 'RV-1001',
+      entryType: 'invoice_debit',
+      date: twoDaysAgo,
+      description: 'فاتورة مبيعات رقم #INV-2091',
+      currency: 'SAR',
+      debit: 10000,
+      credit: 0,
+      createdAt: new Date(Date.now() - 2 * 86400000).toISOString(),
+    },
+    {
+      id: 'led-ye-10',
+      customerId: 'cust-ye-3',
+      invoiceId: 'inv-ye-5',
+      voucherId: 'rv-ye-5',
+      voucherNumber: 'RV-1005',
+      entryType: 'receipt_voucher',
+      date: twoDaysAgo,
+      description: 'سند قبض رقم RV-1005 - دفعة أولى لفاتورة #INV-2091',
+      currency: 'SAR',
+      debit: 0,
+      credit: 5000,
+      createdAt: new Date(Date.now() - 2 * 86400000 + 120000).toISOString(),
+    },
+    {
+      id: 'led-ye-11',
+      customerId: 'cust-ye-3',
+      invoiceId: 'inv-ye-5',
+      voucherId: 'rv-ye-6',
+      voucherNumber: 'RV-1006',
       entryType: 'receipt_voucher',
       date: today,
-      description: 'سند قبض #RV-1001 — سداد فاتورة #INV-2091',
+      description: 'سند قبض رقم RV-1006 - تحويل وارد سداد فاتورة #INV-2091',
       currency: 'SAR',
       debit: 0,
       credit: 5000,
@@ -571,30 +710,44 @@ export function createYemeniDemoState(): AppState {
     },
     // USD
     {
-      id: 'led-ye-7',
+      id: 'led-ye-12',
       customerId: 'cust-ye-4',
       invoiceId: 'inv-ye-6',
-      entryType: 'credit_remaining',
+      entryType: 'invoice_debit',
       date: threeDaysAgo,
-      description: 'فاتورة آجل #INV-2092 (المتبقي الآجل)',
+      description: 'فاتورة مبيعات رقم #INV-2092 (أون جريد 10kW)',
       currency: 'USD',
-      debit: 3200,
+      debit: 6400,
       credit: 0,
       createdAt: new Date(Date.now() - 3 * 86400000).toISOString(),
     },
     {
-      id: 'led-ye-8',
+      id: 'led-ye-13',
       customerId: 'cust-ye-4',
       invoiceId: 'inv-ye-6',
-      voucherId: 'rv-ye-2',
-      voucherNumber: 'RV-1002',
+      voucherId: 'rv-ye-7',
+      voucherNumber: 'RV-1007',
+      entryType: 'receipt_voucher',
+      date: threeDaysAgo,
+      description: 'سند قبض رقم RV-1007 - دفعة أولى لفاتورة #INV-2092',
+      currency: 'USD',
+      debit: 0,
+      credit: 3200,
+      createdAt: new Date(Date.now() - 3 * 86400000 + 120000).toISOString(),
+    },
+    {
+      id: 'led-ye-14',
+      customerId: 'cust-ye-4',
+      invoiceId: 'inv-ye-6',
+      voucherId: 'rv-ye-8',
+      voucherNumber: 'RV-1008',
       entryType: 'receipt_voucher',
       date: twoDaysAgo,
-      description: 'سند قبض #RV-1002 — دفعة فاتورة #INV-2092',
+      description: 'سند قبض رقم RV-1008 - دفعة سداد جزئية لفاتورة #INV-2092',
       currency: 'USD',
       debit: 0,
       credit: 1000,
-      createdAt: new Date(Date.now() - 2 * 86400000).toISOString(),
+      createdAt: new Date(Date.now() - 2 * 86400000 + 120000).toISOString(),
     },
   ];
 
@@ -1227,6 +1380,8 @@ export function getDebtRows(state: AppState): DebtRow[] {
   const rows: DebtRow[] = [];
 
   for (const inv of state.invoices) {
+    // Draft invoices are NOT posted to statement/debts until approved
+    if (inv.docStatus === 'draft') continue;
     if (inv.paymentType !== 'credit') continue;
     const remaining = Math.max(0, inv.amount - inv.paidAmount);
     if (remaining <= 0.009) continue;
