@@ -114,6 +114,9 @@ export interface ReceiptVoucher {
   date: string; // YYYY-MM-DD
   amount: number;
   currency: Currency;
+  originalCurrency?: Currency;
+  originalAmount?: number;
+  exchangeRate?: number;
   notes: string;
   createdAt: string;
 }
@@ -134,6 +137,9 @@ export interface LedgerEntry {
   date: string; // YYYY-MM-DD
   description: string;
   currency: Currency;
+  originalCurrency?: Currency;
+  originalAmount?: number;
+  exchangeRate?: number;
   credit: number; // دائن
   debit: number; // مدين
   createdAt: string;

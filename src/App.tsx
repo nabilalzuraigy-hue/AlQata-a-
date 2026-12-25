@@ -526,6 +526,9 @@ export default function App() {
     invoiceId?: string;
     amount: number;
     currency: Currency;
+    originalCurrency?: Currency;
+    originalAmount?: number;
+    exchangeRate?: number;
     date: string;
     notes: string;
   }) => {
@@ -537,10 +540,17 @@ export default function App() {
       const targetInv = params.invoiceId
         ? prev.invoices.find((i) => i.id === params.invoiceId)
         : undefined;
+      const appliedCurrency: Currency = targetInv ? targetInv.currency : params.currency;
       const amountToApply = targetInv
         ? Math.min(params.amount, Math.max(0, targetInv.amount - targetInv.paidAmount))
         : params.amount;
       if (amountToApply <= 0) return prev;
+
+      const isCrossCurrency =
+        Boolean(params.originalCurrency) &&
+        params.originalCurrency !== appliedCurrency &&
+        Boolean(params.originalAmount && params.originalAmount > 0) &&
+        Boolean(params.exchangeRate && params.exchangeRate > 0);
 
       const voucher: ReceiptVoucher = {
         id: uid('rv'),
@@ -548,11 +558,29 @@ export default function App() {
         customerId: params.customerId,
         invoiceId: targetInv?.id,
         date: params.date || todayIsoDate(),
-        amount: amountToApply,
-        currency: targetInv ? targetInv.currency : params.currency,
+        amount: Math.round(amountToApply * 100) / 100,
+        currency: appliedCurrency,
+        ...(isCrossCurrency
+          ? {
+              originalCurrency: params.originalCurrency,
+              originalAmount: params.originalAmount,
+              exchangeRate: params.exchangeRate,
+            }
+          : {}),
         notes: params.notes,
         createdAt: new Date().toISOString(),
       };
+
+      const curShort = (c: Currency) =>
+        c === 'YER' ? 'يمني' : c === 'SAR' ? 'سعودي' : 'دولار';
+
+      const crossDesc = isCrossCurrency
+        ? ` - سداد ${params.originalAmount!.toLocaleString('en-US')} ${curShort(
+            params.originalCurrency!,
+          )} (بسعر ${params.exchangeRate}) = ${voucher.amount.toLocaleString(
+            'en-US',
+          )} ${curShort(appliedCurrency)}`
+        : '';
 
       const nextVouchers = [...prev.receiptVouchers, voucher];
       const nextInvoices = recomputeInvoicesFromVouchers(prev.invoices, nextVouchers);
@@ -564,10 +592,17 @@ export default function App() {
         voucherNumber: voucher.voucherNumber,
         entryType: 'receipt_voucher',
         date: voucher.date,
-        description: `سند قبض #${voucher.voucherNumber}${
-          targetInv ? ` — فاتورة #${targetInv.invoiceNumber}` : ''
-        }${voucher.notes ? ` (${voucher.notes})` : ''}`,
+        description: `سند قبض رقم ${voucher.voucherNumber}${
+          voucher.notes ? ` (${voucher.notes})` : ''
+        }${targetInv ? ` - فاتورة #${targetInv.invoiceNumber}` : ''}${crossDesc}`,
         currency: voucher.currency,
+        ...(isCrossCurrency
+          ? {
+              originalCurrency: params.originalCurrency,
+              originalAmount: params.originalAmount,
+              exchangeRate: params.exchangeRate,
+            }
+          : {}),
         debit: 0,
         credit: voucher.amount,
         createdAt: voucher.createdAt,

@@ -50,6 +50,9 @@ interface LedgerScreenProps {
     invoiceId?: string;
     amount: number;
     currency: Currency;
+    originalCurrency?: Currency;
+    originalAmount?: number;
+    exchangeRate?: number;
     date: string;
     notes: string;
   }) => void;
@@ -117,6 +120,10 @@ export function LedgerScreen({
   const [vDate, setVDate] = useState(todayIsoDate());
   const [vAmount, setVAmount] = useState('');
   const [vNotes, setVNotes] = useState('');
+  const [vCrossEnabled, setVCrossEnabled] = useState(false);
+  const [vOrigCur, setVOrigCur] = useState<Currency>('SAR');
+  const [vOrigAmount, setVOrigAmount] = useState('');
+  const [vExchangeRate, setVExchangeRate] = useState('');
 
   const printRef = useRef<HTMLDivElement>(null);
   const pdfExportRef = useRef<HTMLDivElement>(null);
@@ -341,22 +348,48 @@ export function LedgerScreen({
 
   const handleSubmitVoucher = (e: React.FormEvent) => {
     e.preventDefault();
-    const amt = Number(vAmount) || 0;
-    if (!vCustId || amt <= 0) return;
     const targetInv = openCreditInvoicesForVoucher.find((i) => i.id === vInvoiceId);
+    const targetCur: Currency = targetInv ? targetInv.currency : vCur;
+
+    let appliedAmount = Number(vAmount) || 0;
+    let origCur: Currency | undefined;
+    let origAmt: number | undefined;
+    let exRate: number | undefined;
+
+    if (vCrossEnabled && vOrigCur !== targetCur) {
+      const oAmt = Number(vOrigAmount) || 0;
+      const rate = Number(vExchangeRate) || 0;
+      if (oAmt <= 0 || rate <= 0) return;
+      origCur = vOrigCur;
+      origAmt = oAmt;
+      exRate = rate;
+      // Converting smaller -> larger (e.g. YER/SAR -> USD or YER -> SAR): divide by rate; larger -> smaller: multiply
+      const rank: Record<Currency, number> = { YER: 1, SAR: 2, USD: 3 };
+      appliedAmount =
+        rank[vOrigCur] < rank[targetCur] ? oAmt / rate : oAmt * rate;
+      appliedAmount = Math.round(appliedAmount * 100) / 100;
+    }
+
+    if (!vCustId || appliedAmount <= 0) return;
     onAddReceiptVoucher({
       customerId: vCustId,
       invoiceId: targetInv?.id,
       amount: targetInv
-        ? Math.min(amt, Math.max(0, targetInv.amount - targetInv.paidAmount))
-        : amt,
-      currency: targetInv ? targetInv.currency : vCur,
+        ? Math.min(appliedAmount, Math.max(0, targetInv.amount - targetInv.paidAmount))
+        : appliedAmount,
+      currency: targetCur,
+      originalCurrency: origCur,
+      originalAmount: origAmt,
+      exchangeRate: exRate,
       date: vDate || todayIsoDate(),
       notes: vNotes.trim(),
     });
     setVAmount('');
     setVNotes('');
     setVInvoiceId('');
+    setVCrossEnabled(false);
+    setVOrigAmount('');
+    setVExchangeRate('');
     setVoucherOpen(false);
     setNotice({
       kind: 'success',
@@ -1028,29 +1061,128 @@ export function LedgerScreen({
               ))}
             </select>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            {/* Cross-currency toggle */}
+            <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-[#DBEAFE] bg-[#F8FBFF] px-3 py-2 text-xs font-bold text-[#0D47A1]">
               <input
-                type="number"
-                value={vAmount}
-                onChange={(e) => setVAmount(e.target.value)}
-                dir="ltr"
-                min={1}
-                placeholder="المبلغ المقبوض"
-                className="min-h-[42px] rounded-xl border border-[#BFDBFE] px-3 font-mono text-sm font-bold outline-none"
+                type="checkbox"
+                checked={vCrossEnabled}
+                onChange={(e) => setVCrossEnabled(e.target.checked)}
+                className="h-4 w-4 accent-[#0D47A1]"
               />
-              <select
-                value={vCur}
-                disabled={Boolean(vInvoiceId)}
-                onChange={(e) => setVCur(e.target.value as Currency)}
-                className="min-h-[42px] rounded-xl border border-[#BFDBFE] bg-white px-3 text-xs font-bold outline-none disabled:bg-slate-100"
-              >
-                {CURRENCIES.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+              <span>السداد بعملة مختلفة (مع سعر الصرف)</span>
+            </label>
+
+            {vCrossEnabled ? (
+              <div className="space-y-2 rounded-2xl border border-amber-200 bg-[#FFFBEB] p-3">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[10px] font-bold text-[#92400E]">
+                      عملة السداد المستلمة
+                    </label>
+                    <select
+                      value={vOrigCur}
+                      onChange={(e) => setVOrigCur(e.target.value as Currency)}
+                      className="min-h-[38px] w-full rounded-xl border border-amber-300 bg-white px-2 text-xs font-bold outline-none"
+                    >
+                      {CURRENCIES.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] font-bold text-[#92400E]">
+                      عملة الحساب / الفاتورة
+                    </label>
+                    <select
+                      value={vCur}
+                      disabled={Boolean(vInvoiceId)}
+                      onChange={(e) => setVCur(e.target.value as Currency)}
+                      className="min-h-[38px] w-full rounded-xl border border-amber-300 bg-white px-2 text-xs font-bold outline-none disabled:bg-slate-100"
+                    >
+                      {CURRENCIES.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    step="any"
+                    value={vOrigAmount}
+                    onChange={(e) => setVOrigAmount(e.target.value)}
+                    dir="ltr"
+                    min={0.01}
+                    placeholder="المبلغ الأصلي المستلم"
+                    className="min-h-[40px] rounded-xl border border-amber-300 bg-white px-3 font-mono text-xs font-bold outline-none"
+                  />
+                  <input
+                    type="number"
+                    step="any"
+                    value={vExchangeRate}
+                    onChange={(e) => setVExchangeRate(e.target.value)}
+                    dir="ltr"
+                    min={0.0001}
+                    placeholder="سعر الصرف (مثال 530)"
+                    className="min-h-[40px] rounded-xl border border-amber-300 bg-white px-3 font-mono text-xs font-bold outline-none"
+                  />
+                </div>
+                {Number(vOrigAmount) > 0 && Number(vExchangeRate) > 0 && (
+                  <div className="rounded-lg bg-white px-2.5 py-1.5 text-center text-[11px] font-extrabold text-[#0D47A1]">
+                    المعادل المخصوم:{' '}
+                    <span dir="ltr" className="font-mono">
+                      {(() => {
+                        const rank: Record<Currency, number> = {
+                          YER: 1,
+                          SAR: 2,
+                          USD: 3,
+                        };
+                        const o = Number(vOrigAmount);
+                        const r = Number(vExchangeRate);
+                        const val =
+                          vOrigCur === vCur
+                            ? o
+                            : rank[vOrigCur] < rank[vCur]
+                              ? o / r
+                              : o * r;
+                        return `${(Math.round(val * 100) / 100).toLocaleString(
+                          'en-US',
+                        )} ${CURRENCY_SHORT_LABEL[vCur]}`;
+                      })()}
+                    </span>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5">
+                <input
+                  type="number"
+                  step="any"
+                  value={vAmount}
+                  onChange={(e) => setVAmount(e.target.value)}
+                  dir="ltr"
+                  min={0.01}
+                  placeholder="المبلغ المقبوض"
+                  className="min-h-[42px] rounded-xl border border-[#BFDBFE] px-3 font-mono text-sm font-bold outline-none"
+                />
+                <select
+                  value={vCur}
+                  disabled={Boolean(vInvoiceId)}
+                  onChange={(e) => setVCur(e.target.value as Currency)}
+                  className="min-h-[42px] rounded-xl border border-[#BFDBFE] bg-white px-3 text-xs font-bold outline-none disabled:bg-slate-100"
+                >
+                  {CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <input
               type="date"
