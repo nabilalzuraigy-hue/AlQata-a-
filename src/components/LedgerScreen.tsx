@@ -92,6 +92,8 @@ export function LedgerScreen({
   const [sharePhone, setSharePhone] = useState('');
   const [shareMessage, setShareMessage] = useState('');
   const [busyPdf, setBusyPdf] = useState(false);
+  const [stmtFromDate, setStmtFromDate] = useState('');
+  const [stmtToDate, setStmtToDate] = useState('');
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(
     null,
   );
@@ -839,12 +841,52 @@ export function LedgerScreen({
               </div>
             </div>
 
+            {/* Optional Bank Statement Period Filter (drives Opening Balance) */}
+            <div className="no-print grid grid-cols-2 gap-2.5 rounded-2xl border border-[#DBEAFE] bg-[#EFF6FF] p-3 sm:grid-cols-3 sm:items-end">
+              <div>
+                <label className="mb-1 block text-[11px] font-extrabold text-[#0D47A1]">
+                  من تاريخ (لحساب الافتتاحي)
+                </label>
+                <input
+                  type="date"
+                  value={stmtFromDate}
+                  onChange={(e) => setStmtFromDate(e.target.value)}
+                  className="min-h-[38px] w-full rounded-xl border border-[#BFDBFE] bg-white px-2.5 font-mono text-xs outline-none focus:border-[#0D47A1]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-extrabold text-[#0D47A1]">
+                  إلى تاريخ
+                </label>
+                <input
+                  type="date"
+                  value={stmtToDate}
+                  onChange={(e) => setStmtToDate(e.target.value)}
+                  className="min-h-[38px] w-full rounded-xl border border-[#BFDBFE] bg-white px-2.5 font-mono text-xs outline-none focus:border-[#0D47A1]"
+                />
+              </div>
+              <div className="col-span-2 flex justify-end sm:col-span-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStmtFromDate('');
+                    setStmtToDate('');
+                  }}
+                  className="min-h-[38px] w-full rounded-xl border border-[#BFDBFE] bg-white px-3 text-[11px] font-extrabold text-[#0D47A1] sm:w-auto"
+                >
+                  عرض كامل الحركة
+                </button>
+              </div>
+            </div>
+
             {/* Exact A4 Preview (Responsive on phone, full table on desktop/print!) */}
             <div ref={printRef} className="overflow-hidden rounded-xl">
               <StatementA4View
                 customer={activeCustomer}
                 entries={statementEntries}
                 statementId="statement-a4-print"
+                fromDate={stmtFromDate}
+                toDate={stmtToDate}
               />
             </div>
 
@@ -858,6 +900,8 @@ export function LedgerScreen({
                   customer={activeCustomer}
                   entries={statementEntries}
                   forceTableLayout
+                  fromDate={stmtFromDate}
+                  toDate={stmtToDate}
                 />
               </div>
             </div>
