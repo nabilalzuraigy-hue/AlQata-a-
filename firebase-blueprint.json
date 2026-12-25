@@ -1,0 +1,139 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized workspace administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "addedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "email"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Engineer or supervisor allowed to access shared technical monitoring collections.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "label": { "type": "string", "maxLength": 120 },
+        "addedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "email", "label"]
+    },
+    "EngineerProject": {
+      "title": "EngineerProject",
+      "description": "Technical solar site project synced live between Sultan monitoring summary and Engineer dashboard.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 160 },
+        "location": { "type": "string", "maxLength": 200 },
+        "technicalPhone": { "type": "string", "maxLength": 40 },
+        "installDate": { "type": "string", "maxLength": 20 },
+        "installNotes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "location", "technicalPhone", "installDate", "installNotes", "createdAt"]
+    },
+    "DeviceRecord": {
+      "title": "DeviceRecord",
+      "description": "Solar pump, hybrid inverter, or lithium battery monitoring device record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "siteName": { "type": "string", "maxLength": 160 },
+        "typeId": { "type": "string", "maxLength": 80 },
+        "brandProfileId": { "type": "string", "maxLength": 128 },
+        "capacityLabel": { "type": "string", "maxLength": 80 },
+        "gatewayId": { "type": "string", "maxLength": 80 },
+        "connected": { "type": "boolean" },
+        "runState": { "type": "string", "enum": ["running", "stopped", "fault", "offline"] },
+        "lastReadingAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "projectId", "siteName", "typeId", "brandProfileId", "capacityLabel", "gatewayId", "connected", "runState", "commCard"]
+    },
+    "DeviceFaultLog": {
+      "title": "DeviceFaultLog",
+      "description": "Device fault and operational command event log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "typeLabel": { "type": "string", "maxLength": 120 },
+        "brandModel": { "type": "string", "maxLength": 160 },
+        "faultCode": { "type": "string", "maxLength": 120 },
+        "readingsSnapshot": { "type": "string", "maxLength": 600 }
+      },
+      "required": ["id", "deviceId", "projectId", "timestamp", "typeLabel", "brandModel", "faultCode", "readingsSnapshot"]
+    },
+    "InverterType": {
+      "title": "InverterType",
+      "description": "Supported solar inverter or battery equipment category.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "maxLength": 120 },
+        "shortLabel": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 300 },
+        "readingProfile": { "type": "string", "enum": ["pump", "hybrid_offgrid", "ongrid", "basic_inverter", "mppt", "lithium", "battery_other"] },
+        "isBuiltIn": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 400 }
+      },
+      "required": ["id", "label", "shortLabel", "description", "readingProfile", "isBuiltIn"]
+    },
+    "BrandProfile": {
+      "title": "BrandProfile",
+      "description": "Inverter brand/model profile and communication card status (parameter sheet metadata only).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "brand": { "type": "string", "maxLength": 100 },
+        "model": { "type": "string", "maxLength": 120 },
+        "typeId": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "isBuiltIn": { "type": "boolean" },
+        "isWegProfile": { "type": "boolean" },
+        "activeVersion": { "type": "integer" }
+      },
+      "required": ["id", "brand", "model", "typeId", "commCard", "notes", "isBuiltIn"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Bootstrap admin UIDs for managing technical workspace access."
+    },
+    "/workspace_members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Authorized Engineer/Sultan Google UIDs permitted to sync technical projects."
+    },
+    "/engineer_projects/{projectId}": {
+      "schema": { "$ref": "#/entities/EngineerProject" },
+      "description": "Shared solar engineering projects (zero commercial data)."
+    },
+    "/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceRecord" },
+      "description": "Shared solar monitoring devices and live status."
+    },
+    "/fault_logs/{logId}": {
+      "schema": { "$ref": "#/entities/DeviceFaultLog" },
+      "description": "Shared device fault and command logs."
+    },
+    "/inverter_types/{typeId}": {
+      "schema": { "$ref": "#/entities/InverterType" },
+      "description": "Shared inverter/device type definitions."
+    },
+    "/brand_profiles/{brandId}": {
+      "schema": { "$ref": "#/entities/BrandProfile" },
+      "description": "Shared brand/model profiles and communication card metadata."
+    }
+  }
+}

@@ -1,0 +1,49 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function role() {
+      return request.auth.token.role;
+    }
+
+    function isSultan() {
+      return isSignedIn() && role() == 'sultan';
+    }
+
+    function isEngineer() {
+      return isSignedIn() && role() == 'engineer';
+    }
+
+    // بيانات سلطان التجارية — ممنوعة على المهندس قراءةً وكتابةً
+    match /customers/{id} { allow read, write: if isSultan(); }
+    match /catalogItems/{id} { allow read, write: if isSultan(); }
+    match /ledgerEntries/{id} { allow read, write: if isSultan(); }
+    match /installments/{id} { allow read, write: if isSultan(); }
+    match /debts/{id} { allow read, write: if isSultan(); }
+    match /statementLogs/{id} { allow read, write: if isSultan(); }
+    match /engineerCodes/{id} { allow read, write: if isSultan(); }
+
+    // ملخص مواقع المهندس فقط لسلطان (شغال / واقف / عطل)
+    match /siteSummaries/{deviceId} {
+      allow read: if isSultan() || isEngineer();
+      allow write: if isEngineer();
+    }
+
+    // ملفات مشاريع المهندس والأنواع والماركات وكشوف الإكسل للمهندس وحده
+    match /engineerProjects/{projectId} {
+      allow read, write: if isEngineer();
+      match /devices/{deviceId} { allow read, write: if isEngineer(); }
+      match /faultLogs/{logId} { allow read, write: if isEngineer(); }
+    }
+    match /inverterTypes/{typeId} { allow read, write: if isEngineer(); }
+    match /brandProfiles/{profileId} {
+      allow read, write: if isEngineer();
+      match /versions/{versionId} { allow read, write: if isEngineer(); }
+    }
+
+    match /{document=**} { allow read, write: if false; }
+  }
+}

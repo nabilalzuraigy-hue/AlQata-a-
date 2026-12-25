@@ -1,0 +1,220 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Cairo", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  --color-sector-navy: #071633;
+  --color-sector-navy-deep: #040d21;
+  --color-sector-blue: #0d47a1;
+  --color-sector-blue-mid: #1565c0;
+  --color-sector-blue-light: #e8f1fb;
+  --color-sector-blue-border: #dbeafe;
+  --color-sector-gold: #eab308;
+  --color-sector-gold-bright: #facc15;
+  --color-sector-gold-deep: #b47800;
+  --color-sector-green: #15803d;
+  --color-sector-green-bright: #16a34a;
+  --color-sector-red: #b91c1c;
+  --color-sector-red-bright: #ef4444;
+}
+
+@layer base {
+  html {
+    direction: rtl;
+    font-family: var(--font-sans);
+    background-color: #f6f9fe;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    margin: 0;
+    padding: 0;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Daytime Quiet Canvas for Sultan (Commercial) */
+.sultan-canvas {
+  background:
+    radial-gradient(circle at 8% 0%, rgba(219, 234, 254, 0.7) 0%, transparent 42%),
+    radial-gradient(circle at 92% 4%, rgba(254, 243, 199, 0.5) 0%, transparent 36%),
+    linear-gradient(180deg, #f5f9ff 0%, #ffffff 35%, #f8fbff 100%);
+}
+
+/* Quiet pure-white cards for Account / Customers / Items (NO glass!) */
+.quiet-card {
+  background-color: #ffffff;
+  border: 1px solid #dbeafe;
+  box-shadow: 0 2px 14px rgba(13, 71, 161, 0.05);
+}
+
+/* Soft tinted highlight ONLY for due debts & due installments */
+.debt-due-card {
+  background:
+    radial-gradient(circle at 96% 8%, rgba(239, 68, 68, 0.14) 0%, transparent 52%),
+    #ffffff;
+  border: 1px solid #fecaca;
+  box-shadow: 0 4px 18px rgba(185, 28, 28, 0.07);
+}
+
+.installment-due-card {
+  background:
+    radial-gradient(circle at 4% 92%, rgba(234, 179, 8, 0.18) 0%, transparent 56%),
+    #ffffff;
+  border: 1px solid #fde68a;
+  box-shadow: 0 4px 18px rgba(180, 120, 0, 0.08);
+}
+
+/* Liquid Glass Dark Navy Environment for Monitoring & Engineer ONLY */
+.engineer-night-canvas {
+  background:
+    radial-gradient(circle at 12% 8%, rgba(14, 165, 233, 0.22) 0%, transparent 38%),
+    radial-gradient(circle at 88% 12%, rgba(234, 179, 8, 0.12) 0%, transparent 34%),
+    radial-gradient(circle at 80% 82%, rgba(37, 99, 235, 0.18) 0%, transparent 40%),
+    linear-gradient(165deg, #050f24 0%, #091a3a 48%, #040c1f 100%);
+  color: #f8fafc;
+}
+
+.liquid-glass {
+  background: linear-gradient(
+    145deg,
+    rgba(30, 64, 124, 0.42) 0%,
+    rgba(10, 26, 58, 0.62) 100%
+  );
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(147, 197, 253, 0.25);
+  box-shadow:
+    0 12px 32px rgba(2, 10, 28, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.liquid-glass-strong {
+  background:
+    radial-gradient(circle at 14% 20%, rgba(250, 204, 21, 0.14) 0%, transparent 36%),
+    radial-gradient(circle at 88% 22%, rgba(56, 189, 248, 0.24) 0%, transparent 42%),
+    linear-gradient(135deg, #0a2457 0%, #0e3a8a 52%, #07193a 100%);
+  border: 1px solid rgba(147, 197, 253, 0.35);
+  box-shadow:
+    0 16px 38px rgba(7, 25, 58, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.liquid-glass-fault {
+  background: linear-gradient(
+    145deg,
+    rgba(153, 27, 27, 0.46) 0%,
+    rgba(69, 10, 10, 0.56) 100%
+  );
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  box-shadow:
+    0 8px 24px rgba(127, 29, 29, 0.35),
+    inset 0 1px 0 rgba(254, 202, 202, 0.25);
+}
+
+.liquid-glass-running {
+  background: linear-gradient(
+    145deg,
+    rgba(22, 101, 52, 0.36) 0%,
+    rgba(7, 36, 30, 0.5) 100%
+  );
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(74, 222, 128, 0.36);
+}
+
+/* Material 3 Expressive Bento Interactive Spring Motion */
+.m3-bento-card {
+  transition:
+    transform 240ms cubic-bezier(0.2, 0.9, 0.25, 1.1),
+    box-shadow 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 200ms ease;
+  will-change: transform;
+}
+
+.m3-bento-card:hover {
+  transform: translateY(-2px);
+}
+
+.m3-bento-card:active {
+  transform: scale(0.965);
+}
+
+.m3-expressive-btn {
+  transition:
+    transform 180ms cubic-bezier(0.2, 0.9, 0.25, 1.15),
+    filter 160ms ease,
+    box-shadow 180ms ease;
+}
+
+.m3-expressive-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+@keyframes pageExpandIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.page-expand-in {
+  animation: pageExpandIn 280ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #93c5fd;
+  border-radius: 9999px;
+}
+
+/* Print Styles for colored A4 Statement of Account */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheet {
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+}

@@ -1,0 +1,2 @@
+﻿brand,model,parameter_name,factory_name,unit,min_value,max_value,default_value,allowed_values,modbus_register,function_code,data_type,scaling,writable,verified_on_real_device,notes
+مثال_توضيحي_فقط,MODEL_EXAMPLE,التردد المطلوب (مثال فقط),FACTORY_CODE_HERE,Hz,40,50,50,"40,45,50",ضع_الرقم_هنا,ضع_كود_الوظيفة,UINT16,1,لا,لا,صف توضيحي فقط - لا يعمل على جهاز حقيقي - رقم الريجستر يأتي من كشف المهندس بعد التحقق

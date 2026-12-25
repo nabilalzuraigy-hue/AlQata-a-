@@ -1,0 +1,241 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net: commercial data (customers, invoices,
+    // ledgerEntries, receiptVouchers, installments, items) is strictly forbidden in Firestore.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'nabilalzuraigy@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isAuthorizedMember() {
+      return isAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/workspace_members/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email']) &&
+        data.keys().hasOnly(['uid', 'email', 'addedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() <= 160 &&
+        isOptionalString(data, 'addedAt', 64);
+    }
+
+    function isValidWorkspaceMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'label']) &&
+        data.keys().hasOnly(['uid', 'email', 'label', 'addedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() <= 160 &&
+        data.label is string && data.label.size() <= 120 &&
+        isOptionalString(data, 'addedAt', 64);
+    }
+
+    function isValidEngineerProject(data) {
+      return data.keys().hasAll(['id', 'name', 'location', 'technicalPhone', 'installDate', 'installNotes', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'name', 'location', 'technicalPhone', 'installDate', 'installNotes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.location is string && data.location.size() <= 200 &&
+        data.technicalPhone is string && data.technicalPhone.size() <= 40 &&
+        data.installDate is string && data.installDate.size() <= 20 &&
+        data.installNotes is string && data.installNotes.size() <= 1000 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidCommCard(card) {
+      return card is map &&
+        card.keys().hasAll(['status', 'cardName', 'installed']) &&
+        card.keys().hasOnly(['status', 'cardName', 'installed']) &&
+        card.status in ['builtin', 'separate', 'none'] &&
+        card.cardName is string && card.cardName.size() <= 120 &&
+        card.installed is bool;
+    }
+
+    function isValidDeviceRecord(data) {
+      return data.keys().hasAll(['id', 'projectId', 'siteName', 'typeId', 'brandProfileId', 'capacityLabel', 'gatewayId', 'connected', 'runState', 'commCard']) &&
+        data.keys().hasOnly([
+          'id', 'projectId', 'siteName', 'typeId', 'brandProfileId', 'capacityLabel',
+          'gatewayId', 'connected', 'runState', 'lastReadingAt', 'commCard',
+          'pumpReadings', 'hybridReadings', 'onGridReadings', 'basicReadings',
+          'mpptReadings', 'lithiumReadings', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.projectId) &&
+        data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 160 &&
+        data.typeId is string && data.typeId.size() <= 80 &&
+        data.brandProfileId is string && data.brandProfileId.size() <= 128 &&
+        data.capacityLabel is string && data.capacityLabel.size() <= 80 &&
+        data.gatewayId is string && data.gatewayId.size() <= 80 &&
+        data.connected is bool &&
+        data.runState in ['running', 'stopped', 'fault', 'offline'] &&
+        (!('lastReadingAt' in data) || data.lastReadingAt == null || (data.lastReadingAt is string && data.lastReadingAt.size() <= 64)) &&
+        isValidCommCard(data.commCard) &&
+        (!('pumpReadings' in data) || data.pumpReadings is map) &&
+        (!('hybridReadings' in data) || data.hybridReadings is map) &&
+        (!('onGridReadings' in data) || data.onGridReadings is map) &&
+        (!('basicReadings' in data) || data.basicReadings is map) &&
+        (!('mpptReadings' in data) || data.mpptReadings is map) &&
+        (!('lithiumReadings' in data) || data.lithiumReadings is map) &&
+        isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidFaultLog(data) {
+      return data.keys().hasAll(['id', 'deviceId', 'projectId', 'timestamp', 'typeLabel', 'brandModel', 'faultCode', 'readingsSnapshot']) &&
+        data.keys().hasOnly(['id', 'deviceId', 'projectId', 'timestamp', 'typeLabel', 'brandModel', 'faultCode', 'readingsSnapshot']) &&
+        isValidId(data.id) &&
+        isValidId(data.deviceId) &&
+        isValidId(data.projectId) &&
+        data.timestamp is string && data.timestamp.size() <= 64 &&
+        data.typeLabel is string && data.typeLabel.size() <= 120 &&
+        data.brandModel is string && data.brandModel.size() <= 160 &&
+        data.faultCode is string && data.faultCode.size() <= 120 &&
+        data.readingsSnapshot is string && data.readingsSnapshot.size() <= 600;
+    }
+
+    function isValidInverterType(data) {
+      return data.keys().hasAll(['id', 'label', 'shortLabel', 'description', 'readingProfile', 'isBuiltIn']) &&
+        data.keys().hasOnly(['id', 'label', 'shortLabel', 'description', 'readingProfile', 'isBuiltIn', 'notes']) &&
+        isValidId(data.id) &&
+        data.label is string && data.label.size() <= 120 &&
+        data.shortLabel is string && data.shortLabel.size() <= 60 &&
+        data.description is string && data.description.size() <= 300 &&
+        data.readingProfile in ['pump', 'hybrid_offgrid', 'ongrid', 'basic_inverter', 'mppt', 'lithium', 'battery_other'] &&
+        data.isBuiltIn is bool &&
+        isOptionalString(data, 'notes', 400);
+    }
+
+    function isValidBrandProfile(data) {
+      return data.keys().hasAll(['id', 'brand', 'model', 'typeId', 'commCard', 'notes', 'isBuiltIn']) &&
+        data.keys().hasOnly(['id', 'brand', 'model', 'typeId', 'commCard', 'notes', 'isBuiltIn', 'isWegProfile', 'activeVersion', 'versions']) &&
+        isValidId(data.id) &&
+        data.brand is string && data.brand.size() <= 100 &&
+        data.model is string && data.model.size() <= 120 &&
+        data.typeId is string && data.typeId.size() <= 80 &&
+        isValidCommCard(data.commCard) &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.isBuiltIn is bool &&
+        (!('isWegProfile' in data) || data.isWegProfile is bool) &&
+        (!('activeVersion' in data) || data.activeVersion == null || data.activeVersion is int) &&
+        (!('versions' in data) || (data.versions is list && data.versions.size() <= 10));
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isAdmin() || (isSignedIn() && request.auth.uid == adminUid));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid) && isAdmin() && isValidAdminUser(incoming());
+      allow update: if isValidId(adminUid) && isAdmin() && isValidAdminUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'addedAt']);
+      allow delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    match /workspace_members/{memberUid} {
+      allow get: if isValidId(memberUid) && (isAdmin() || (isSignedIn() && request.auth.uid == memberUid));
+      allow list: if isAdmin();
+      allow create: if isValidId(memberUid) && isAdmin() && isValidWorkspaceMember(incoming());
+      allow update: if isValidId(memberUid) && isAdmin() && isValidWorkspaceMember(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'label', 'addedAt']);
+      allow delete: if isValidId(memberUid) && isAdmin();
+    }
+
+    match /engineer_projects/{projectId} {
+      allow get: if isValidId(projectId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember() && resource.data.id is string;
+      allow create: if isValidId(projectId) && isAuthorizedMember() &&
+        isValidEngineerProject(incoming()) &&
+        incoming().id == projectId;
+      allow update: if isValidId(projectId) && isAuthorizedMember() &&
+        isValidEngineerProject(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'location', 'technicalPhone', 'installDate', 'installNotes', 'updatedAt']);
+      allow delete: if isValidId(projectId) && isAdmin();
+    }
+
+    match /devices/{deviceId} {
+      allow get: if isValidId(deviceId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember() && resource.data.projectId is string;
+      allow create: if isValidId(deviceId) && isAuthorizedMember() &&
+        isValidDeviceRecord(incoming()) &&
+        incoming().id == deviceId;
+      allow update: if isValidId(deviceId) && isAuthorizedMember() &&
+        isValidDeviceRecord(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().projectId == existing().projectId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'siteName', 'typeId', 'brandProfileId', 'capacityLabel', 'gatewayId',
+          'connected', 'runState', 'lastReadingAt', 'commCard',
+          'pumpReadings', 'hybridReadings', 'onGridReadings', 'basicReadings',
+          'mpptReadings', 'lithiumReadings', 'updatedAt'
+        ]);
+      allow delete: if isValidId(deviceId) && isAdmin();
+    }
+
+    match /fault_logs/{logId} {
+      allow get: if isValidId(logId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember() && resource.data.deviceId is string;
+      allow create: if isValidId(logId) && isAuthorizedMember() &&
+        isValidFaultLog(incoming()) &&
+        incoming().id == logId;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    match /inverter_types/{typeId} {
+      allow get: if isValidId(typeId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember() && resource.data.id is string;
+      allow create: if isValidId(typeId) && isAuthorizedMember() &&
+        isValidInverterType(incoming()) &&
+        incoming().id == typeId;
+      allow update: if isValidId(typeId) && isAuthorizedMember() &&
+        isValidInverterType(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['label', 'shortLabel', 'description', 'readingProfile', 'notes']);
+      allow delete: if isValidId(typeId) && isAdmin();
+    }
+
+    match /brand_profiles/{brandId} {
+      allow get: if isValidId(brandId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember() && resource.data.id is string;
+      allow create: if isValidId(brandId) && isAuthorizedMember() &&
+        isValidBrandProfile(incoming()) &&
+        incoming().id == brandId;
+      allow update: if isValidId(brandId) && isAuthorizedMember() &&
+        isValidBrandProfile(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['brand', 'model', 'typeId', 'commCard', 'notes', 'activeVersion', 'versions']);
+      allow delete: if isValidId(brandId) && isAdmin();
+    }
+  }
+}

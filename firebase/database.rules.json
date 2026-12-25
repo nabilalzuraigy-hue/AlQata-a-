@@ -1,0 +1,24 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "telemetry": {
+      "$deviceId": {
+        ".read": "auth != null && auth.token.role === 'engineer'",
+        ".write": "auth != null && auth.token.role === 'gateway' && auth.token.deviceId === $deviceId"
+      }
+    },
+    "siteSummary": {
+      "$deviceId": {
+        ".read": "auth != null && (auth.token.role === 'sultan' || auth.token.role === 'engineer')",
+        ".write": "auth != null && auth.token.role === 'gateway' && auth.token.deviceId === $deviceId"
+      }
+    },
+    "commands": {
+      "$deviceId": {
+        ".read": "auth != null && (auth.token.role === 'engineer' || (auth.token.role === 'gateway' && auth.token.deviceId === $deviceId))",
+        ".write": false
+      }
+    }
+  }
+}
