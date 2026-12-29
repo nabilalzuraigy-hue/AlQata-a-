@@ -5,6 +5,7 @@ import {
   ArrowRight,
   BatteryCharging,
   Bell,
+  CheckCircle2,
   ChevronLeft,
   Cpu,
   FileSpreadsheet,
@@ -16,6 +17,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Square,
@@ -25,6 +27,7 @@ import {
   Wrench,
   Zap,
 } from 'lucide-react';
+import { IiotBrokerState } from '../../services/iiotClient';
 import {
   BRAND_INFO,
   SEPARATE_CARD_ALERT,
@@ -57,6 +60,9 @@ interface EngineerNightDashboardProps {
   initialProjectId?: string;
   initialDeviceId?: string;
   unreadNotificationsCount?: number;
+  iiotBroker?: IiotBrokerState;
+  lastCmdFeedback?: string;
+  onPushGatewayConfig?: (gatewayId?: string) => void;
   onOpenNotifications?: () => void;
   onBackToSultanHome?: () => void;
   onBackToEngineerHome?: () => void;
@@ -147,6 +153,9 @@ export function EngineerNightDashboard({
   initialProjectId,
   initialDeviceId,
   unreadNotificationsCount,
+  iiotBroker,
+  lastCmdFeedback,
+  onPushGatewayConfig,
   onOpenNotifications,
   onBackToSultanHome,
   onBackToEngineerHome,
@@ -213,6 +222,7 @@ export function EngineerNightDashboard({
   );
   const [devCapacity, setDevCapacity] = useState('');
   const [devGateway, setDevGateway] = useState('');
+  const [devSlaveId, setDevSlaveId] = useState('1');
   const [devCommCard, setDevCommCard] = useState<CommCardInfo>({
     status: 'none',
     cardName: '',
@@ -311,6 +321,25 @@ export function EngineerNightDashboard({
       setDevError('أدخل اسم كرت الاتصال المنفصل أولاً.');
       return;
     }
+    const trimmedGw = devGateway.trim();
+    const parsedSlave = devSlaveId.trim() ? Number(devSlaveId.trim()) : undefined;
+    if (
+      parsedSlave !== undefined &&
+      (!Number.isInteger(parsedSlave) || parsedSlave < 1 || parsedSlave > 32)
+    ) {
+      setDevError('عنوان Modbus Slave ID يجب أن يكون رقماً صحيحاً بين 1 و 32.');
+      return;
+    }
+    if (
+      trimmedGw &&
+      parsedSlave !== undefined &&
+      state.devices.some(
+        (d) => d.gatewayId.trim() === trimmedGw && d.slaveId === parsedSlave,
+      )
+    ) {
+      setDevError(`العنوان slave_id=${parsedSlave} مستخدم بالفعل على البوابة (${trimmedGw}).`);
+      return;
+    }
     const device: DeviceRecord = {
       id: uid('dev'),
       projectId: activeProject.id,
@@ -318,8 +347,10 @@ export function EngineerNightDashboard({
       typeId: devTypeId,
       brandProfileId: devBrandId,
       capacityLabel: devCapacity.trim(),
-      gatewayId: devGateway.trim(),
+      gatewayId: trimmedGw,
+      ...(parsedSlave !== undefined ? { slaveId: parsedSlave } : {}),
       connected: false,
+      gatewayOnline: false,
       runState: 'offline',
       lastReadingAt: null,
       commCard: { ...devCommCard },
@@ -329,6 +360,7 @@ export function EngineerNightDashboard({
     setDevSiteName('');
     setDevCapacity('');
     setDevGateway('');
+    setDevSlaveId('1');
     setDevError('');
   };
 
@@ -532,14 +564,32 @@ export function EngineerNightDashboard({
 
               <div className="liquid-glass m3-bento-card rounded-2xl p-4">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-sky-100">آخر تحديث</span>
-                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-500/20 text-sky-300">
-                    <Wifi className="h-5 w-5" />
+                  <span className="text-xs font-bold text-sky-100">وسيط MQTT</span>
+                  <div
+                    className={`flex h-9 w-9 items-center justify-center rounded-xl ${
+                      iiotBroker?.brokerConnected
+                        ? 'bg-emerald-500/20 text-[#4ADE80]'
+                        : 'bg-amber-500/20 text-[#FACC15]'
+                    }`}
+                  >
+                    {iiotBroker?.brokerConnected ? (
+                      <Wifi className="h-5 w-5" />
+                    ) : (
+                      <WifiOff className="h-5 w-5" />
+                    )}
                   </div>
                 </div>
-                <div className="mt-2 text-lg font-extrabold text-white">متصل محلياً</div>
+                <div className="mt-2 text-base font-extrabold text-white">
+                  {iiotBroker?.brokerConnected
+                    ? 'متصل مباشر'
+                    : iiotBroker?.brokerConfigured
+                      ? 'وسيط غير متصل'
+                      : 'غير مهيأ'}
+                </div>
                 <div className="mt-0.5 text-[11px] text-sky-200">
-                  انقطاع النت لا يوقف الجهاز
+                  {iiotBroker?.brokerConnected
+                    ? 'بث WebSocket فوري'
+                    : 'انقطاع النت لا يوقف الجهاز'}
                 </div>
               </div>
             </div>
@@ -1045,7 +1095,7 @@ export function EngineerNightDashboard({
                         <div>
                           <div className="font-extrabold text-white">{d.siteName}</div>
                           <div className="text-xs text-sky-200">
-                            {t.shortLabel} · {b ? `${b.brand} (${b.model})` : 'ماركة غير محددة'} · بوابة: {d.gatewayId || '—'}
+                            {t.shortLabel} · {b ? `${b.brand} (${b.model})` : 'ماركة غير محددة'} · بوابة: {d.gatewayId || '—'} · Slave: {d.slaveId ?? '—'}
                           </div>
                         </div>
                         <span
@@ -1159,6 +1209,17 @@ export function EngineerNightDashboard({
                   placeholder="Gateway ID (GW-4G-XXX)"
                   className="min-h-[44px] rounded-xl border border-[#BFDBFE] px-3 font-mono text-sm outline-none"
                 />
+                <input
+                  type="number"
+                  min={1}
+                  max={32}
+                  step={1}
+                  value={devSlaveId}
+                  onChange={(e) => setDevSlaveId(e.target.value)}
+                  dir="ltr"
+                  placeholder="Modbus Slave ID (1 - 32)"
+                  className="min-h-[44px] rounded-xl border border-[#BFDBFE] px-3 font-mono text-sm outline-none"
+                />
               </div>
 
               <CommCardFields
@@ -1189,21 +1250,52 @@ export function EngineerNightDashboard({
                 <div>
                   <h2 className="text-2xl font-extrabold text-white">{activeDevice.siteName}</h2>
                   <p className="mt-1 text-xs text-sky-200">
-                    {getTypeObj(activeDevice.typeId).label} · {activeDevice.capacityLabel} · بوابة {activeDevice.gatewayId || '—'}
+                    {getTypeObj(activeDevice.typeId).label} · {activeDevice.capacityLabel} · بوابة{' '}
+                    <span className="font-mono" dir="ltr">{activeDevice.gatewayId || '—'}</span> · Slave ID:{' '}
+                    <span className="font-mono">{activeDevice.slaveId ?? '—'}</span>
                   </p>
                 </div>
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  {activeDevice.connected ? (
-                    <span className="inline-flex items-center gap-1 text-[#4ADE80]">
-                      <Wifi className="h-4 w-4" /> متصل
+                <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                  {activeDevice.gatewayOnline ? (
+                    <span className="inline-flex items-center gap-1 rounded-xl bg-emerald-500/20 px-2.5 py-1 text-[#4ADE80]">
+                      <Wifi className="h-4 w-4" /> البوابة Online (MQTT LWT)
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 text-[#FACC15]">
-                      <WifiOff className="h-4 w-4" /> غير متصل (يعمل محلياً)
+                    <span className="inline-flex items-center gap-1 rounded-xl bg-amber-400/15 px-2.5 py-1 text-[#FACC15]">
+                      <WifiOff className="h-4 w-4" /> البوابة Offline (يعمل محلياً)
                     </span>
+                  )}
+                  {onPushGatewayConfig && activeDevice.gatewayId && (
+                    <button
+                      type="button"
+                      onClick={() => onPushGatewayConfig(activeDevice.gatewayId)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-sky-300/30 bg-white/10 px-2.5 py-1 text-sky-100 hover:bg-white/20"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>إرسال التهيئة (config)</span>
+                    </button>
                   )}
                 </div>
               </div>
+
+              {(activeDevice.lastAck || lastCmdFeedback) && (
+                <div
+                  className={`mt-3 flex items-start gap-2 rounded-2xl border p-3 text-xs font-bold ${
+                    activeDevice.lastAck?.ok
+                      ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-100'
+                      : 'border-amber-300/35 bg-amber-400/10 text-amber-100'
+                  }`}
+                >
+                  {activeDevice.lastAck?.ok ? (
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#4ADE80]" />
+                  ) : (
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FACC15]" />
+                  )}
+                  <span>
+                    {lastCmdFeedback || activeDevice.lastAck?.message}
+                  </span>
+                </div>
+              )}
 
               {activeDevice.commCard.status === 'separate' &&
                 !activeDevice.commCard.installed && (
@@ -1311,16 +1403,35 @@ export function EngineerNightDashboard({
                   {/* Unified Limited Parameters — DROPDOWNS ONLY, NO FREE-TEXT NUMBERS, NO FACTORY RESET */}
                   <div className="grid grid-cols-1 gap-3 border-t border-sky-200/15 pt-4 sm:grid-cols-2">
                     <div className="rounded-2xl bg-black/25 p-4">
-                      <label className="text-xs font-bold text-[#FACC15]">
-                        التردد المطلوب (40 أو 45 أو 50 Hz فقط)
-                      </label>
-                      <div className="mt-2 grid grid-cols-3 gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-[#FACC15]">
+                          التردد المطلوب
+                        </label>
+                        <span className="font-mono text-sm font-extrabold text-[#38BDF8]" dir="ltr">
+                          {targetFreq} Hz
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={20}
+                        max={50}
+                        step={0.5}
+                        value={Number(targetFreq) || 45}
+                        onChange={(e) => setTargetFreq(e.target.value)}
+                        className="mt-2.5 h-2 w-full cursor-pointer appearance-none rounded-lg bg-sky-900 accent-[#EAB308]"
+                      />
+                      <div className="mt-1 flex justify-between font-mono text-[10px] text-sky-300" dir="ltr">
+                        <span>20 Hz</span>
+                        <span>35 Hz</span>
+                        <span>50 Hz</span>
+                      </div>
+                      <div className="mt-2.5 grid grid-cols-3 gap-2">
                         {UNIFIED_PUMP_TARGET_FREQUENCIES.map((f) => (
                           <button
                             key={f}
                             type="button"
                             onClick={() => setTargetFreq(f)}
-                            className={`min-h-[42px] rounded-xl font-mono text-sm font-extrabold ${
+                            className={`min-h-[38px] rounded-xl font-mono text-xs font-extrabold ${
                               targetFreq === f
                                 ? 'bg-[#EAB308] text-[#071633]'
                                 : 'bg-white/10 text-white'
@@ -1335,7 +1446,7 @@ export function EngineerNightDashboard({
                         onClick={() =>
                           askConfirm(
                             'ضبط التردد المطلوب',
-                            `ضبط التردد المطلوب على ${targetFreq} Hz؟`,
+                            `سيتم إرسال أمر ضبط التردد على ${targetFreq} Hz إلى البوابة (${activeDevice.gatewayId || '—'}) والانفرتر #${activeDevice.slaveId ?? '—'}.`,
                             'blue',
                             () => onExecuteCommand(activeDevice.id, 'التردد المطلوب', `${targetFreq} Hz`),
                           )
@@ -1440,6 +1551,31 @@ export function EngineerNightDashboard({
                       </div>
                     </div>
                   </div>
+
+                  {/* Dynamic Live Readings from Uploaded Excel Profile (WebSocket MQTT) */}
+                  {activeDevice.liveParams && Object.keys(activeDevice.liveParams).length > 0 && (
+                    <div className="border-t border-sky-200/15 pt-4">
+                      <h3 className="mb-3 text-sm font-extrabold text-[#FACC15]">
+                        القراءات الحية الديناميكية (وفق ملف الإكسل المرفوع)
+                      </h3>
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                        {Object.entries(activeDevice.liveParams).map(([name, info]) => (
+                          <div
+                            key={name}
+                            className="rounded-2xl border border-sky-200/15 bg-black/25 p-3"
+                          >
+                            <div className="text-[11px] font-bold text-sky-200">{name}</div>
+                            <div className="mt-1 font-mono text-xl font-extrabold text-[#38BDF8] tabular-nums" dir="ltr">
+                              {info.value} {info.unit}
+                            </div>
+                            <div className="mt-0.5 font-mono text-[10px] text-sky-300/75" dir="ltr">
+                              {info.registerHex ? `${info.registerHex} · ` : ''}raw: {info.raw}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">

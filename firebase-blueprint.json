@@ -51,6 +51,7 @@
         "brandProfileId": { "type": "string", "maxLength": 128 },
         "capacityLabel": { "type": "string", "maxLength": 80 },
         "gatewayId": { "type": "string", "maxLength": 80 },
+        "slaveId": { "type": "integer", "minimum": 1, "maximum": 32 },
         "connected": { "type": "boolean" },
         "runState": { "type": "string", "enum": ["running", "stopped", "fault", "offline"] },
         "lastReadingAt": { "type": "string", "maxLength": 64 },

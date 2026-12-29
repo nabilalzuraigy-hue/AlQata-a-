@@ -11,6 +11,15 @@ import {
   subscribeToTechnicalCollections,
   uploadInitialTechnicalDataToFirestore,
 } from './services/engineerSync';
+import {
+  connectIiotWebSocket,
+  fetchIiotHealth,
+  IiotBrokerState,
+  pushGatewayConfig,
+  sendIiotWriteCommand,
+  syncDeviceToBackend,
+  syncProfileToBackend,
+} from './services/iiotClient';
 import { CustomerProfilePage } from './components/CustomerProfilePage';
 import { CustomersScreen } from './components/CustomersScreen';
 import { DebtsScreen } from './components/DebtsScreen';
@@ -170,6 +179,13 @@ export default function App() {
   const [cloudAuthReady, setCloudAuthReady] = useState(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<string>('');
   const [cloudBusy, setCloudBusy] = useState(false);
+  const [iiotBroker, setIiotBroker] = useState<IiotBrokerState>({
+    wsConnected: false,
+    brokerConfigured: false,
+    brokerConnected: false,
+    brokerHost: '',
+  });
+  const [lastCmdFeedback, setLastCmdFeedback] = useState<string>('');
 
   // Firebase Auth readiness gate (strictly for Engineer/Technical cloud sync ONLY)
   useEffect(() => {
@@ -180,6 +196,150 @@ export default function App() {
     });
     return unsub;
   }, []);
+
+  // Real-time IIoT WebSocket stream strictly for Engineer monitoring (zero fake telemetry!)
+  useEffect(() => {
+    if (role !== 'engineer') return;
+
+    void fetchIiotHealth().then((h) => {
+      if (!h.ok) return;
+      setIiotBroker((prev) => ({
+        ...prev,
+        brokerConfigured: h.brokerConfigured,
+        brokerConnected: h.brokerConnected,
+        brokerHost: h.brokerHost,
+      }));
+    });
+
+    // Hydrate backend in-memory registry with current active verified profiles and bound devices
+    for (const bp of state.brandProfiles) {
+      if (!bp.activeVersion) continue;
+      const ver = bp.versions.find((v) => v.version === bp.activeVersion);
+      if (ver) {
+        void syncProfileToBackend(bp, ver);
+      }
+    }
+    for (const dev of state.devices) {
+      if (dev.gatewayId && dev.slaveId && dev.brandProfileId) {
+        void syncDeviceToBackend(dev);
+      }
+    }
+
+    const cleanup = connectIiotWebSocket(
+      (evt) => {
+        if (evt.type === 'snapshot') {
+          setIiotBroker((prev) => ({
+            ...prev,
+            brokerConfigured: evt.configured,
+            brokerConnected: evt.connected,
+            brokerHost: evt.brokerHost,
+          }));
+          setState((prev) => ({
+            ...prev,
+            devices: prev.devices.map((d) => {
+              const gw = evt.gateways.find((g) => g.gatewayId === d.gatewayId);
+              const tel = evt.latestTelemetry.find((t) => t.deviceId === d.id);
+              if (!gw && !tel) return d;
+              return {
+                ...d,
+                gatewayOnline: gw ? gw.online : d.gatewayOnline,
+                connected: gw ? gw.online : d.connected,
+                liveParams: tel ? tel.params : d.liveParams,
+                lastReadingAt: tel ? tel.timestamp : d.lastReadingAt,
+              };
+            }),
+          }));
+          return;
+        }
+        if (evt.type === 'broker_status') {
+          setIiotBroker((prev) => ({
+            ...prev,
+            brokerConfigured: evt.configured,
+            brokerConnected: evt.connected,
+            brokerHost: evt.brokerHost,
+          }));
+          return;
+        }
+        if (evt.type === 'gateway_status') {
+          setState((prev) => ({
+            ...prev,
+            devices: prev.devices.map((d) =>
+              d.gatewayId === evt.gatewayId
+                ? { ...d, gatewayOnline: evt.online, connected: evt.online }
+                : d,
+            ),
+          }));
+          return;
+        }
+        if (evt.type === 'telemetry') {
+          setState((prev) => ({
+            ...prev,
+            devices: prev.devices.map((d) => {
+              if (d.id !== evt.deviceId) return d;
+              // Opportunistically reflect standard pump fields when parameter names match
+              const freqEntry = Object.entries(evt.params).find(([k]) => k.includes('تردد') && !k.includes('مطلوب'));
+              const ampEntry = Object.entries(evt.params).find(([k]) => k.includes('تيار'));
+              const voltEntry = Object.entries(evt.params).find(([k]) => k.includes('جهد'));
+              const faultEntry = Object.entries(evt.params).find(([k]) => k.includes('عطل'));
+              return {
+                ...d,
+                gatewayOnline: true,
+                connected: true,
+                lastReadingAt: evt.timestamp,
+                liveParams: { ...(d.liveParams ?? {}), ...evt.params },
+                pumpReadings: {
+                  ...d.pumpReadings,
+                  currentFrequencyHz:
+                    freqEntry && typeof freqEntry[1].value === 'number'
+                      ? freqEntry[1].value
+                      : d.pumpReadings.currentFrequencyHz,
+                  currentAmp:
+                    ampEntry && typeof ampEntry[1].value === 'number'
+                      ? ampEntry[1].value
+                      : d.pumpReadings.currentAmp,
+                  voltageV:
+                    voltEntry && typeof voltEntry[1].value === 'number'
+                      ? voltEntry[1].value
+                      : d.pumpReadings.voltageV,
+                  faultCode:
+                    faultEntry && Number(faultEntry[1].value) > 0
+                      ? String(faultEntry[1].value)
+                      : d.pumpReadings.faultCode,
+                },
+              };
+            }),
+          }));
+          return;
+        }
+        if (evt.type === 'ack') {
+          setLastCmdFeedback(evt.message);
+          setState((prev) => ({
+            ...prev,
+            devices: prev.devices.map((d) =>
+              d.id === evt.deviceId
+                ? {
+                    ...d,
+                    lastAck: {
+                      cmdId: evt.cmdId,
+                      ok: evt.ok,
+                      message: evt.message,
+                      param: evt.param,
+                      timestamp: evt.timestamp,
+                    },
+                  }
+                : d,
+            ),
+          }));
+        }
+      },
+      (wsConnected) => {
+        setIiotBroker((prev) => ({ ...prev, wsConnected }));
+      },
+    );
+
+    return cleanup;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role]);
 
   // Real-time Firestore sync ONLY for Engineer projects/devices/fault logs/brands/types
   // Commercial data is NEVER queried, read, or written to Firestore!
@@ -1206,6 +1366,17 @@ export default function App() {
         setCloudSyncStatus('حُفظ الجهاز محلياً — تعذر رفعه للسحابة مؤقتاً.'),
       );
     }
+    if (device.gatewayId && device.slaveId && device.brandProfileId) {
+      void syncDeviceToBackend(device).then((res) => {
+        if (res.ok) {
+          setLastCmdFeedback(
+            `تم تسجيل الجهاز (${device.siteName}) ومحاولة دفع تهيئة البوابة (${device.gatewayId}).`,
+          );
+        } else if (res.error) {
+          setLastCmdFeedback(res.error);
+        }
+      });
+    }
   };
 
   const addInverterType = (typeObj: InverterType) => {
@@ -1253,6 +1424,9 @@ export default function App() {
     if (cloudUser && updatedBrand) {
       void pushBrandProfileToFirestore(updatedBrand).catch(() => undefined);
     }
+    if (updatedBrand) {
+      void syncProfileToBackend(updatedBrand, newVersion);
+    }
   };
 
   const restoreSheetVersion = (brandProfileId: string, versionNumber: number) => {
@@ -1267,6 +1441,11 @@ export default function App() {
     }));
     if (cloudUser && updatedBrand) {
       void pushBrandProfileToFirestore(updatedBrand).catch(() => undefined);
+    }
+    if (updatedBrand) {
+      const targetBrand = updatedBrand as BrandProfile;
+      const ver = targetBrand.versions.find((v) => v.version === versionNumber);
+      if (ver) void syncProfileToBackend(targetBrand, ver);
     }
   };
 
@@ -1328,6 +1507,52 @@ export default function App() {
       void pushDeviceToFirestore(updatedDevice).catch(() => undefined);
       void pushFaultLogToFirestore(logEntry).catch(() => undefined);
     }
+
+    // Attempt real MQTT command dispatch when gateway_id, slave_id, and verified Excel sheet exist
+    const numericVal =
+      label === 'التردد المطلوب' && value
+        ? Number(value.replace(/[^\d.]/g, ''))
+        : label === 'تشغيل'
+          ? 1
+          : label === 'إيقاف'
+            ? 0
+            : label === 'إعادة تشغيل بعد العطل'
+              ? 1
+              : NaN;
+
+    if (Number.isFinite(numericVal) && devSnapshot.gatewayId && devSnapshot.slaveId) {
+      void sendIiotWriteCommand({
+        deviceId,
+        parameterName: label,
+        value: numericVal,
+      }).then((res) => {
+        if (res.ok) {
+          setLastCmdFeedback(
+            `تم إرسال الأمر (${label}) إلى الوسيط MQTT — بانتظار تأكيد ACK من البوابة ${devSnapshot.gatewayId}.`,
+          );
+        } else if (res.error) {
+          setLastCmdFeedback(res.error);
+        }
+      });
+    } else if (!devSnapshot.slaveId) {
+      setLastCmdFeedback(
+        'لم يُرسل الأمر عبر MQTT لأن الجهاز لا يملك عنوان Modbus Slave ID (1..32).',
+      );
+    }
+  };
+
+  const handlePushGatewayConfig = (gatewayId?: string) => {
+    void pushGatewayConfig(gatewayId).then((res) => {
+      if (res.ok) {
+        setLastCmdFeedback(
+          gatewayId
+            ? `تم نشر/تجهيز رسالة config للبوابة (${gatewayId}).`
+            : 'تم تحديث إعدادات config لجميع البوابات.',
+        );
+      } else if (res.error) {
+        setLastCmdFeedback(res.error);
+      }
+    });
   };
 
   // Notification read handlers
@@ -1453,6 +1678,7 @@ export default function App() {
           cloudEmail={cloudUser?.email ?? undefined}
           cloudStatus={cloudSyncStatus}
           cloudBusy={cloudBusy}
+          iiotBroker={iiotBroker}
           onConnectCloud={handleConnectCloudSync}
           onDisconnectCloud={handleDisconnectCloudSync}
           onUploadCloudSeed={handleUploadCurrentTechnicalData}
@@ -1496,6 +1722,9 @@ export default function App() {
         initialProjectId={engineerInitialProjectId}
         initialDeviceId={engineerInitialDeviceId}
         unreadNotificationsCount={engineerUnreadCount}
+        iiotBroker={iiotBroker}
+        lastCmdFeedback={lastCmdFeedback}
+        onPushGatewayConfig={handlePushGatewayConfig}
         onOpenNotifications={() => setRoute('engineer_notifications')}
         onBackToEngineerHome={() => setRoute(engineerBackRoute)}
         onLogout={handleLogout}

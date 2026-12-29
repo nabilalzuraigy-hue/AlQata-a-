@@ -38,6 +38,18 @@ export const EXCEL_COLUMNS = [
   'notes',
 ] as const;
 
+export const EXCEL_COLUMNS_COMPACT = [
+  'Brand',
+  'Model',
+  'Parameter_Name',
+  'Register_Address',
+  'Function_Code',
+  'Data_Type',
+  'Scale_Factor',
+  'Unit',
+  'Access',
+] as const;
+
 export const WEG_FIXED_NOTE =
   'WEG بكرت اتصال منفصل، تأكد من وجود وتركيب كرت RS485 Modbus-RTU الإضافي قبل توصيل البوابة.';
 

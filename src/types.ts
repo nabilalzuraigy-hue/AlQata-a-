@@ -335,6 +335,29 @@ export interface DeviceFaultLog {
   readingsSnapshot: string;
 }
 
+export interface DeviceLiveParam {
+  value: number | string;
+  raw: number;
+  unit: string;
+  registerHex?: string;
+  updatedAt: string;
+}
+
+export interface DeviceCommandAck {
+  cmdId: string;
+  ok: boolean;
+  message: string;
+  param?: string;
+  timestamp: string;
+}
+
+export interface GatewayStatusInfo {
+  gatewayId: string;
+  online: boolean;
+  lastSeenAt: string;
+  source?: 'lwt' | 'online' | 'data' | 'ack';
+}
+
 export interface DeviceRecord {
   id: string;
   projectId: string;
@@ -343,7 +366,9 @@ export interface DeviceRecord {
   brandProfileId: string;
   capacityLabel: string;
   gatewayId: string;
+  slaveId?: number; // RS485 Modbus slave address 1..32
   connected: boolean;
+  gatewayOnline?: boolean; // Derived from MQTT Last Will (pumps/{gateway_id}/status)
   runState: DeviceRunState;
   lastReadingAt: string | null;
   commCard: CommCardInfo;
@@ -353,6 +378,67 @@ export interface DeviceRecord {
   basicReadings: BasicInverterReadings;
   mpptReadings: MpptReadings;
   lithiumReadings: LithiumBmsReadings;
+  liveParams?: Record<string, DeviceLiveParam>; // Dynamic readings keyed by Excel Parameter_Name
+  lastAck?: DeviceCommandAck;
+}
+
+export interface MqttConfigInverterEntry {
+  device_id: string;
+  slave_id: number;
+  brand: string;
+  model: string;
+  registers: Array<{
+    name: string;
+    addr: number;
+    fc: '03' | '06';
+    dt: 'UINT16' | 'INT16';
+    scale: number;
+    unit: string;
+    writable: boolean;
+  }>;
+}
+
+export interface MqttConfigPayload {
+  gateway_id: string;
+  poll_interval_ms: number;
+  updated_at: string;
+  inverters: MqttConfigInverterEntry[];
+}
+
+export interface MqttDataPayload {
+  gateway_id: string;
+  ts?: number | string;
+  inverters: Array<{
+    slave_id: number;
+    ok: boolean;
+    error?: string;
+    regs: Record<string, number>; // key = decimal register address string, value = raw uint16
+  }>;
+}
+
+export interface MqttCmdPayload {
+  cmd_id: string;
+  gateway_id: string;
+  slave_id: number;
+  device_id: string;
+  param: string;
+  fc: '06';
+  addr: number;
+  raw_value: number;
+  eng_value: number;
+  unit: string;
+  ts: string;
+}
+
+export interface MqttAckPayload {
+  cmd_id: string;
+  gateway_id: string;
+  slave_id: number;
+  ok: boolean;
+  addr?: number;
+  raw_value?: number;
+  error?: string;
+  ts?: string;
 }
 
 export type NotificationSeverity = 'high' | 'medium' | 'normal';

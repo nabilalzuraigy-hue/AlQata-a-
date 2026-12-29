@@ -8,9 +8,11 @@ import {
   RotateCcw,
   Upload,
 } from 'lucide-react';
-import { EXCEL_COLUMNS, WEG_FIXED_NOTE } from '../../constants';
+import { EXCEL_COLUMNS, EXCEL_COLUMNS_COMPACT, WEG_FIXED_NOTE } from '../../constants';
 import { BrandProfile, InverterType, ParameterRow, ParameterSheetVersion } from '../../types';
 import {
+  DetectedExcelFormat,
+  downloadBlankCompactExcelTemplate,
   downloadBlankCsvTemplate,
   downloadBlankExcelTemplate,
   exportSheetToExcel,
@@ -19,6 +21,7 @@ import {
   validateParameterRows,
 } from '../../utils/excel';
 import { formatDateTime } from '../../utils/format';
+import { formatRegisterHex, parseModbusRegisterAddress } from '../../utils/modbus';
 
 interface ExcelUploadPanelProps {
   inverterTypes: InverterType[];
@@ -48,20 +51,44 @@ export function ExcelUploadPanel({
 
   const [fileName, setFileName] = useState('');
   const [headersValid, setHeadersValid] = useState<boolean | null>(null);
+  const [detectedFormat, setDetectedFormat] = useState<DetectedExcelFormat>('unknown');
+  const [confirmCompactVerified, setConfirmCompactVerified] = useState(false);
   const [foundHeaders, setFoundHeaders] = useState<string[]>([]);
+  const [rawParsedRows, setRawParsedRows] = useState<ParameterRow[]>([]);
   const [previewRows, setPreviewRows] = useState<ParameterRow[]>([]);
   const [totalErrors, setTotalErrors] = useState(0);
   const [statusMessage, setStatusMessage] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const resetPreview = () => {
+    setRawParsedRows([]);
+    setPreviewRows([]);
+    setHeadersValid(null);
+    setDetectedFormat('unknown');
+    setConfirmCompactVerified(false);
+    setTotalErrors(0);
+    setFileName('');
+  };
+
   const handleTypeChange = (nextTypeId: string) => {
     setSelectedTypeId(nextTypeId);
     const first = brandProfiles.find((b) => b.typeId === nextTypeId);
     setSelectedProfileId(first?.id ?? '');
-    setPreviewRows([]);
-    setHeadersValid(null);
-    setTotalErrors(0);
+    resetPreview();
     setStatusMessage('');
+  };
+
+  const runValidation = (
+    rows: ParameterRow[],
+    format: DetectedExcelFormat,
+    verifiedCheck: boolean,
+  ) => {
+    const { validatedRows, totalErrors: errs } = validateParameterRows(rows, {
+      format,
+      confirmedCompactVerified: verifiedCheck,
+    });
+    setPreviewRows(validatedRows);
+    setTotalErrors(errs);
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -69,24 +96,33 @@ export function ExcelUploadPanel({
     if (!file) return;
     setStatusMessage('');
     setFileName(file.name);
+    setConfirmCompactVerified(false);
     try {
       const parsed = await parseParameterSpreadsheet(file);
       setHeadersValid(parsed.headersValid);
+      setDetectedFormat(parsed.format);
       setFoundHeaders(parsed.foundHeaders);
-      const { validatedRows, totalErrors: errs } = validateParameterRows(parsed.rows);
-      setPreviewRows(validatedRows);
-      setTotalErrors(errs);
+      setRawParsedRows(parsed.rows);
+      runValidation(parsed.rows, parsed.format, false);
     } catch {
       setStatusMessage('تعذّر قراءة الملف. تأكد أنه ملف Excel (.xlsx) أو CSV صحيح.');
       setPreviewRows([]);
+      setRawParsedRows([]);
     }
     e.target.value = '';
+  };
+
+  const handleToggleCompactVerified = (checked: boolean) => {
+    setConfirmCompactVerified(checked);
+    if (rawParsedRows.length > 0) {
+      runValidation(rawParsedRows, detectedFormat, checked);
+    }
   };
 
   const handleApproveAndSave = () => {
     if (!activeProfile) return;
     if (!headersValid) {
-      setStatusMessage('ترتيب الأعمدة غير مطابق للقالب الإلزامي — عدّل الملف ثم أعد الرفع.');
+      setStatusMessage('أعمدة الملف غير مطابقة لأي من القالبين المعتمدين (9 أعمدة أو 16 عموداً).');
       return;
     }
     if (previewRows.length === 0) {
@@ -113,11 +149,9 @@ export function ExcelUploadPanel({
 
     onSaveSheetVersion(activeProfile.id, newVersion);
     setStatusMessage(
-      `تم اعتماد وحفظ الكشف للماركة ${activeProfile.brand} - ${activeProfile.model} بنجاح (النسخة v${nextVerNum}).`,
+      `تم اعتماد وحفظ الكشف للماركة ${activeProfile.brand} - ${activeProfile.model} بنجاح (النسخة v${nextVerNum}) ومزامنته مع خادم البوابات.`,
     );
-    setPreviewRows([]);
-    setHeadersValid(null);
-    setFileName('');
+    resetPreview();
   };
 
   const activeVersionObj = activeProfile?.versions.find(
@@ -131,20 +165,28 @@ export function ExcelUploadPanel({
           <div>
             <h2 className="flex items-center gap-2 text-xl font-extrabold text-[#0D47A1]">
               <FileSpreadsheet className="h-5 w-5" />
-              <span>رفع كشف باراميترز ماركة (للمهندس فقط)</span>
+              <span>رفع كشف باراميترز ماركة (ديناميكي Modbus)</span>
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              القاعدة الأساسية: لا تُخترع أرقام Modbus أبداً ولا تُنسخ من كتالوجات المصانع. أي ماركة بلا كشف مرفوع ومتحقق منه تبقى فارغة ولا تعمل.
+              القاعدة الأساسية: لا تُخترع أرقام Modbus أبداً ولا تُنسخ تلقائياً. أي ماركة بلا كشف مرفوع ومتحقق منه تبقى فارغة ولا تعمل.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={downloadBlankCompactExcelTemplate}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#0D47A1] bg-[#0D47A1] px-4 text-xs font-bold text-white hover:bg-[#1565C0] whitespace-nowrap"
+            >
+              <Download className="h-4 w-4" />
+              <span>قالب IIoT المختصر (9 أعمدة)</span>
+            </button>
             <button
               type="button"
               onClick={downloadBlankExcelTemplate}
               className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#0D47A1] bg-[#E8F1FB] px-4 text-xs font-bold text-[#0D47A1] hover:bg-[#0D47A1] hover:text-white whitespace-nowrap"
             >
               <Download className="h-4 w-4" />
-              <span>تنزيل قالب إكسل فارغ (.xlsx)</span>
+              <span>القالب الكامل (16 عموداً)</span>
             </button>
             <button
               type="button"
@@ -152,21 +194,28 @@ export function ExcelUploadPanel({
               className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#BFDBFE] bg-white px-4 text-xs font-bold text-[#0D47A1] hover:bg-[#F8FBFF] whitespace-nowrap"
             >
               <Download className="h-4 w-4" />
-              <span>تنزيل القالب (.csv)</span>
+              <span>CSV</span>
             </button>
           </div>
         </div>
 
-        {/* Mandatory Column Order Reference */}
-        <div className="mt-4 rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] p-3">
-          <div className="text-xs font-bold text-[#0D47A1]">
-            ترتيب الأعمدة الإلزامي (16 عموداً):
+        {/* Supported Column Formats Reference */}
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] p-3">
+            <div className="text-xs font-bold text-[#0D47A1]">
+              الصيغة المختصرة (9 أعمدة — Hex أو Decimal):
+            </div>
+            <div dir="ltr" className="mt-1 font-mono text-[11px] leading-relaxed text-slate-700 break-words">
+              {EXCEL_COLUMNS_COMPACT.join(', ')}
+            </div>
           </div>
-          <div
-            dir="ltr"
-            className="mt-1.5 font-mono text-[11px] leading-relaxed text-slate-700 break-words"
-          >
-            {EXCEL_COLUMNS.join(', ')}
+          <div className="rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] p-3">
+            <div className="text-xs font-bold text-[#0D47A1]">
+              الصيغة الكاملة (16 عموداً — مع الحدود والقيم المسموحة):
+            </div>
+            <div dir="ltr" className="mt-1 font-mono text-[11px] leading-relaxed text-slate-700 break-words">
+              {EXCEL_COLUMNS.join(', ')}
+            </div>
           </div>
         </div>
 
@@ -196,13 +245,12 @@ export function ExcelUploadPanel({
               value={activeProfile?.id ?? ''}
               onChange={(e) => {
                 setSelectedProfileId(e.target.value);
-                setPreviewRows([]);
-                setHeadersValid(null);
+                resetPreview();
               }}
               className="min-h-[44px] w-full rounded-xl border border-[#BFDBFE] bg-white px-3 text-sm outline-none"
             >
               {matchingProfiles.length === 0 && (
-                <option value="">لا توجد ماركات مضافة لهذا النوع — أضفها أولاً من حقل التعبئة</option>
+                <option value="">لا توجد ماركات مضافة لهذا النوع — أضفها أولاً</option>
               )}
               {matchingProfiles.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -241,7 +289,12 @@ export function ExcelUploadPanel({
           </button>
           {fileName && (
             <span className="font-mono text-xs font-semibold text-slate-700">
-              الملف المحدد: {fileName}
+              الملف: {fileName}{' '}
+              {detectedFormat === 'compact9'
+                ? '(صيغة 9 أعمدة)'
+                : detectedFormat === 'full16'
+                  ? '(صيغة 16 عموداً)'
+                  : ''}
             </span>
           )}
         </div>
@@ -261,11 +314,26 @@ export function ExcelUploadPanel({
         {/* Header Validation Notice */}
         {headersValid === false && (
           <div className="mt-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-4 text-sm text-[#B91C1C]">
-            <div className="font-extrabold">خطأ: ترتيب الأعمدة غير مطابق للقالب الإلزامي</div>
+            <div className="font-extrabold">خطأ: أعمدة الملف غير مطابقة للقالب المختصر (9 أعمدة) أو الكامل (16 عموداً)</div>
             <div className="mt-1 font-mono text-xs" dir="ltr">
               Found: {foundHeaders.join(', ')}
             </div>
           </div>
+        )}
+
+        {/* Explicit real-device verification checkbox for compact 9-column format */}
+        {detectedFormat === 'compact9' && previewRows.length > 0 && (
+          <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#FDE68A] bg-[#FEF9E7] p-3 text-xs font-bold text-[#92400E]">
+            <input
+              type="checkbox"
+              checked={confirmCompactVerified}
+              onChange={(e) => handleToggleCompactVerified(e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-[#0D47A1]"
+            />
+            <span>
+              أؤكد بصفتي المهندس الفني أن جميع عناوين Modbus (Register_Address) ومعاملات القياس (Scale_Factor) في هذا الملف تم التحقق منها على جهاز حقيقي قبل تفعيل أوامر الكتابة.
+            </span>
+          </label>
         )}
 
         {/* Row-by-row Preview Table */}
@@ -291,19 +359,21 @@ export function ExcelUploadPanel({
                 <thead>
                   <tr className="border-b border-[#BFDBFE] bg-[#E8F1FB] font-bold text-[#0D47A1]">
                     <th className="px-2 py-2.5">#</th>
-                    <th className="px-2 py-2.5">brand</th>
-                    <th className="px-2 py-2.5">model</th>
-                    <th className="px-2 py-2.5">parameter_name</th>
-                    <th className="px-2 py-2.5">modbus_register</th>
-                    <th className="px-2 py-2.5">allowed_values</th>
-                    <th className="px-2 py-2.5">writable</th>
-                    <th className="px-2 py-2.5">verified</th>
+                    <th className="px-2 py-2.5">Brand / Model</th>
+                    <th className="px-2 py-2.5">Parameter_Name</th>
+                    <th className="px-2 py-2.5">Register (Hex / Dec)</th>
+                    <th className="px-2 py-2.5">FC</th>
+                    <th className="px-2 py-2.5">Data_Type</th>
+                    <th className="px-2 py-2.5">Scale_Factor</th>
+                    <th className="px-2 py-2.5">Unit</th>
+                    <th className="px-2 py-2.5">Access</th>
                     <th className="px-2 py-2.5">نتيجة التحقق</th>
                   </tr>
                 </thead>
                 <tbody>
                   {previewRows.map((r) => {
                     const hasErr = (r.errors?.length ?? 0) > 0;
+                    const parsedAddr = parseModbusRegisterAddress(r.modbus_register);
                     return (
                       <tr
                         key={r.rowNumber}
@@ -312,16 +382,21 @@ export function ExcelUploadPanel({
                         }`}
                       >
                         <td className="px-2 py-2 font-mono">{r.rowNumber}</td>
-                        <td className="px-2 py-2 font-semibold">{r.brand}</td>
-                        <td className="px-2 py-2 font-mono">{r.model}</td>
-                        <td className="px-2 py-2 font-semibold">{r.parameter_name}</td>
-                        <td className="px-2 py-2 font-mono font-bold">
-                          {r.modbus_register || '(فارغ)'}
+                        <td className="px-2 py-2 font-semibold">
+                          {r.brand} / <span className="font-mono">{r.model}</span>
                         </td>
-                        <td className="px-2 py-2 font-mono">{r.allowed_values || '—'}</td>
-                        <td className="px-2 py-2 font-bold">{r.writable || '—'}</td>
+                        <td className="px-2 py-2 font-semibold">{r.parameter_name}</td>
+                        <td className="px-2 py-2 font-mono font-bold" dir="ltr">
+                          {parsedAddr !== null
+                            ? `${formatRegisterHex(parsedAddr)} (${parsedAddr})`
+                            : r.modbus_register || '(فارغ)'}
+                        </td>
+                        <td className="px-2 py-2 font-mono">{r.function_code || '—'}</td>
+                        <td className="px-2 py-2 font-mono">{r.data_type || '—'}</td>
+                        <td className="px-2 py-2 font-mono">{r.scaling || '1'}</td>
+                        <td className="px-2 py-2 font-mono">{r.unit || '—'}</td>
                         <td className="px-2 py-2 font-bold">
-                          {r.verified_on_real_device || '—'}
+                          {r.writable === 'نعم' ? 'Write' : 'Read'}
                         </td>
                         <td className="px-2 py-2">
                           {hasErr ? (
@@ -351,7 +426,7 @@ export function ExcelUploadPanel({
                 onClick={handleApproveAndSave}
                 className="min-h-[46px] rounded-xl bg-[#15803D] px-6 text-sm font-bold text-white hover:bg-[#166534] disabled:cursor-not-allowed disabled:opacity-40"
               >
-                اعتماد وحفظ الكشف كنسخة رسمية للماركة
+                اعتماد وحفظ الكشف ومزامنته مع البوابات
               </button>
             </div>
           </div>

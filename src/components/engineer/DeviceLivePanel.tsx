@@ -2,10 +2,12 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  CheckCircle2,
   Lock,
   Play,
   RotateCcw,
   Square,
+  Wifi,
   WifiOff,
 } from 'lucide-react';
 import {
@@ -153,7 +155,7 @@ export function DeviceLivePanel({
               {device.capacityLabel || 'بدون قدرة محددة'}
             </p>
             <p className="mt-1 font-mono text-xs text-slate-600">
-              بوابة الاتصال: {device.gatewayId || 'غير محددة'} · آخر قراءة:{' '}
+              بوابة الاتصال: {device.gatewayId || 'غير محددة'} · Slave ID: {device.slaveId ?? '—'} · آخر قراءة:{' '}
               {device.lastReadingAt ?? 'لا توجد قراءات بعد'}
             </p>
           </div>
@@ -169,14 +171,36 @@ export function DeviceLivePanel({
             >
               الحالة: {runStateLabel}
             </div>
-            {!device.connected && (
+            {device.gatewayOnline ? (
+              <div className="mt-1 inline-flex items-center gap-1 text-xs font-bold text-[#15803D]">
+                <Wifi className="h-3.5 w-3.5" />
+                <span>البوابة Online (MQTT LWT)</span>
+              </div>
+            ) : (
               <div className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-slate-600">
                 <WifiOff className="h-3.5 w-3.5" />
-                <span>إذا انقطع الاتصال يبقى الجهاز شغالاً محلياً ولا يتوقف</span>
+                <span>البوابة Offline — يبقى الجهاز شغالاً محلياً</span>
               </div>
             )}
           </div>
         </div>
+
+        {device.lastAck && (
+          <div
+            className={`mt-3 flex items-start gap-2 rounded-xl border p-3 text-xs font-bold ${
+              device.lastAck.ok
+                ? 'border-[#BBF7D0] bg-[#ECFDF3] text-[#15803D]'
+                : 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]'
+            }`}
+          >
+            {device.lastAck.ok ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            )}
+            <span>{device.lastAck.message}</span>
+          </div>
+        )}
 
         {/* Mandatory Warnings */}
         {brandProfile?.isWegProfile && (
@@ -296,6 +320,25 @@ export function DeviceLivePanel({
             </>
           )}
         </div>
+
+        {device.liveParams && Object.keys(device.liveParams).length > 0 && (
+          <div className="mt-4 border-t border-[#E8F1FB] pt-4">
+            <h4 className="mb-2 text-xs font-extrabold text-[#0D47A1]">
+              قراءات ديناميكية من كشف الإكسل المرفوع (MQTT)
+            </h4>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {Object.entries(device.liveParams).map(([name, info]) => (
+                <ReadingCell
+                  key={name}
+                  label={name}
+                  value={info.value}
+                  unit={info.unit}
+                  tone="blue"
+                />
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Pump VFD Remote Controls & Limited Parameters ONLY */}
@@ -370,9 +413,24 @@ export function DeviceLivePanel({
             </h4>
             <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="rounded-xl border border-[#BFDBFE] bg-[#F8FBFF] p-4">
-                <label className="text-xs font-bold text-[#0D47A1]">
-                  التردد المطلوب (40 أو 45 أو 50 Hz فقط)
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-[#0D47A1]">
+                    التردد المطلوب
+                  </label>
+                  <span className="font-mono text-xs font-extrabold text-[#0D47A1]" dir="ltr">
+                    {selectedFreq} Hz
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={20}
+                  max={50}
+                  step={0.5}
+                  disabled={controlBlocked}
+                  value={Number(selectedFreq) || 45}
+                  onChange={(e) => setSelectedFreq(e.target.value)}
+                  className="mt-2 h-2 w-full cursor-pointer accent-[#0D47A1] disabled:opacity-40"
+                />
                 <div className="mt-2 grid grid-cols-3 gap-2">
                   {UNIFIED_PUMP_TARGET_FREQUENCIES.map((freq) => (
                     <button
@@ -380,7 +438,7 @@ export function DeviceLivePanel({
                       type="button"
                       disabled={controlBlocked}
                       onClick={() => setSelectedFreq(freq)}
-                      className={`min-h-[42px] rounded-lg border font-mono text-sm font-bold ${
+                      className={`min-h-[38px] rounded-lg border font-mono text-sm font-bold ${
                         selectedFreq === freq
                           ? 'border-[#0D47A1] bg-[#0D47A1] text-white'
                           : 'border-[#BFDBFE] bg-white text-[#0D47A1]'

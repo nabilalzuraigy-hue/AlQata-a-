@@ -41,6 +41,9 @@ function sanitizeDevice(dev: DeviceRecord) {
     brandProfileId: clip(dev.brandProfileId, 128),
     capacityLabel: clip(dev.capacityLabel, 80),
     gatewayId: clip(dev.gatewayId, 80),
+    ...(typeof dev.slaveId === 'number' && Number.isInteger(dev.slaveId) && dev.slaveId >= 1 && dev.slaveId <= 32
+      ? { slaveId: dev.slaveId }
+      : {}),
     connected: Boolean(dev.connected),
     runState: dev.runState,
     lastReadingAt: dev.lastReadingAt ? clip(dev.lastReadingAt, 64) : null,

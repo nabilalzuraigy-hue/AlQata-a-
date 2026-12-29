@@ -7,14 +7,19 @@ import {
   Cloud,
   CloudOff,
   Cpu,
+  Download,
+  FileCode2,
   FileSpreadsheet,
   FolderArchive,
   Gauge,
   Home,
   Settings,
   Upload,
+  Wifi,
+  WifiOff,
   Wrench,
 } from 'lucide-react';
+import { IiotBrokerState } from '../../services/iiotClient';
 import { AppRoute, AppState, DeviceRecord } from '../../types';
 import { formatDateTime } from '../../utils/format';
 import { SectorLogo } from '../SectorLogo';
@@ -26,6 +31,7 @@ interface EngineerListPageProps {
   cloudEmail?: string;
   cloudStatus?: string;
   cloudBusy?: boolean;
+  iiotBroker?: IiotBrokerState;
   onConnectCloud?: () => void;
   onDisconnectCloud?: () => void;
   onUploadCloudSeed?: () => void;
@@ -57,6 +63,7 @@ export function EngineerSubPages({
   cloudEmail,
   cloudStatus,
   cloudBusy = false,
+  iiotBroker,
   onConnectCloud,
   onDisconnectCloud,
   onUploadCloudSeed,
@@ -487,6 +494,54 @@ export function EngineerSubPages({
               </div>
               <ChevronLeft className="h-5 w-5 shrink-0 text-[#38BDF8]" />
             </button>
+
+            {/* IIoT MQTT Broker Status + ESP32 Firmware & Protocol Downloads */}
+            <div className="liquid-glass rounded-3xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-extrabold text-white">
+                  {iiotBroker?.brokerConnected ? (
+                    <Wifi className="h-5 w-5 text-[#4ADE80]" />
+                  ) : (
+                    <WifiOff className="h-5 w-5 text-[#FACC15]" />
+                  )}
+                  <span>بوابات MQTT / ESP32 (RS485 Modbus RTU)</span>
+                </div>
+                <span
+                  className={`rounded-lg px-2 py-0.5 text-[10px] font-extrabold ${
+                    iiotBroker?.brokerConnected
+                      ? 'bg-emerald-500/25 text-[#4ADE80]'
+                      : 'bg-amber-400/20 text-[#FACC15]'
+                  }`}
+                >
+                  {iiotBroker?.brokerConnected
+                    ? 'وسيط MQTT متصل'
+                    : iiotBroker?.brokerConfigured
+                      ? 'وسيط MQTT غير متصل'
+                      : 'MQTT_BROKER_URL غير مهيأ'}
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-sky-200">
+                تحميل كود البوابة المحدّث لـ ESP32 (مع حفظ NVS، فاصل مسح 500ms بين الانفرترات، Last Will، وتأكيد ACK) ووثيقة صيغ JSON القياسية وهيكلية قاعدة البيانات.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href="/api/iiot/firmware/esp32"
+                  download="esp32_mqtt_modbus_gateway.ino"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-2xl bg-[#EAB308] px-4 text-xs font-extrabold text-[#071633] hover:bg-[#FACC15]"
+                >
+                  <FileCode2 className="h-4 w-4" />
+                  <span>تنزيل كود ESP32 (.ino)</span>
+                </a>
+                <a
+                  href="/api/iiot/docs/schema"
+                  download="IIOT_ARCHITECTURE_AND_SCHEMA.md"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-2xl border border-white/20 bg-white/10 px-4 text-xs font-bold text-white hover:bg-white/20"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>مخطط JSON وقاعدة البيانات (.md)</span>
+                </a>
+              </div>
+            </div>
           </div>
         )}
       </div>
